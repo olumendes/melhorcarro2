@@ -1,0 +1,24 @@
+# Cloudflare Workers configuration (OPTIONAL - only if you want to use Durable Objects)
+# This is separated from the Pages configuration in wrangler.toml
+# 
+# To use this:
+# 1. Install wrangler: npm install -g wrangler
+# 2. Deploy: wrangler deploy -c wrangler.workers.toml
+# 3. Set CF_WORKER_PUBLISH_URL env var to your Worker URL
+#
+# For now, this is NOT required. Your backend runs on localhost via Cloudflare Tunnel.
+
+name = "melhorcarro-sessions"
+main = "server/cloudflare/worker.js"
+compatibility_date = "2025-09-09"
+workers_dev = true
+account_id = "58cf1b6b6e9b21d4af7001a3ac1908fe"
+
+[durable_objects]
+  bindings = [
+    { name = "SESSIONS", class_name = "SessionRoom" }
+  ]
+
+[[migrations]]
+  tag = "v1-sqlite"
+  new_sqlite_classes = [ "SessionRoom" ]

@@ -1,0 +1,6 @@
+# Cloudflare Pages configuration
+# This file is used for deploying the frontend to Cloudflare Pages
+# The backend runs on your local server via Cloudflare Tunnel
+
+name = "melhorcarro-front"
+pages_build_output_dir = "dist/spa"
