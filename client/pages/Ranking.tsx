@@ -6,6 +6,24 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { type CarData } from "@/lib/excel-utils";
 
+const IMAGE_FALLBACK =
+  "https://images.unsplash.com/photo-1552519507-da3b142c6e3d?w=400&h=300&fit=crop";
+
+function imageSrc(imageUrl: string | undefined): string {
+  if (!imageUrl) return IMAGE_FALLBACK;
+  try {
+    const parsed = new URL(imageUrl);
+    const apiBase = String((import.meta.env as { VITE_API_BASE_URL?: string }).VITE_API_BASE_URL || "").trim().replace(/\/$/, "");
+    if (parsed.hostname === "img.olx.com.br" && parsed.protocol === "https:") {
+      const path = `/api/image-proxy?url=${encodeURIComponent(imageUrl)}`;
+      return apiBase ? `${apiBase}${path}` : path;
+    }
+  } catch {
+    return IMAGE_FALLBACK;
+  }
+  return imageUrl;
+}
+
 const STORAGE_ARCHIVE_KEY = "mc:car-archive:v1";
 const STORAGE_META_KEY = "mc:car-meta:v1";
 const STORAGE_RANKING_ORDER_KEY = "mc:ranking-order:v1";
@@ -76,26 +94,31 @@ export default function Ranking() {
     try { e.dataTransfer.setData("text/plain", id); } catch {}
   };
 
-  const moveBefore = (targetId: string) => {
-    const srcId = dragIdRef.current;
-    if (!srcId || srcId === targetId) return;
-    const ids = filtered.map((c) => c.id);
-    const current = likedCars.map((c) => c.id);
-    const from = current.indexOf(srcId);
-    const to = current.indexOf(targetId);
-    if (from < 0 || to < 0) return;
-    const next = [...current];
-    next.splice(to, 0, next.splice(from, 1)[0]);
-    persistOrder(next);
-  };
-
-  const onDragOver = (id: string) => (e: React.DragEvent) => {
+  const onDragOver = (e: React.DragEvent) => {
     e.preventDefault();
-    moveBefore(id);
   };
 
-  const onDrop = () => {
+  const onDrop = (targetId: string) => (e: React.DragEvent) => {
+    e.preventDefault();
+    const srcId = dragIdRef.current || e.dataTransfer.getData("text/plain");
     dragIdRef.current = null;
+    if (!srcId || srcId === targetId) return;
+    const visible = filtered.map((c) => c.id);
+    const from = visible.indexOf(srcId);
+    const to = visible.indexOf(targetId);
+    if (from < 0 || to < 0) return;
+    const nextVisible = [...visible];
+    const [moved] = nextVisible.splice(from, 1);
+    nextVisible.splice(to, 0, moved);
+    const full = likedCars.map((c) => c.id);
+    const slots = full
+      .map((id, index) => ({ id, index }))
+      .filter((item) => visible.includes(item.id));
+    const merged = [...full];
+    slots.forEach((slot, index) => {
+      merged[slot.index] = nextVisible[index];
+    });
+    persistOrder(merged);
   };
 
   const [noteCarId, setNoteCarId] = React.useState<string | null>(null);
@@ -136,24 +159,43 @@ export default function Ranking() {
                 key={c.id}
                 draggable
                 onDragStart={onDragStart(c.id)}
-                onDragOver={onDragOver(c.id)}
-                onDrop={onDrop}
+                onDragOver={onDragOver}
+                onDrop={onDrop(c.id)}
                 className="bg-white border rounded-lg p-2 sm:p-3 flex items-center gap-3 shadow-sm"
               >
                 <div className="w-6 text-center font-semibold select-none cursor-grab">{idx + 1}</div>
-                <img src={c.imagem} alt={c.nome} className="w-20 h-14 object-cover rounded" />
+                <img
+                  src={imageSrc(c.imagem)}
+                  alt={c.nome}
+                  className="w-20 h-14 object-cover rounded"
+                  onError={(event) => {
+                    const img = event.currentTarget;
+                    if (!img.src.includes("unsplash.com")) img.src = IMAGE_FALLBACK;
+                  }}
+                />
                 <div className="flex-1 min-w-0">
                   <div className="font-semibold text-gray-900 truncate">{c.nome}</div>
                   <div className="text-gray-700">{c.valor}</div>
+                  {notes[c.id] && (
+                    <p className="text-sm text-gray-600 mt-1 line-clamp-2 whitespace-pre-wrap">{notes[c.id]}</p>
+                  )}
                   <div className="mt-1 flex flex-wrap gap-2">
-                    {(c.tags || []).map((t) => (
+                    {((meta[c.id]?.tags?.length ? meta[c.id].tags : c.tags) || []).map((t) => (
                       <Badge key={t}>{t}</Badge>
                     ))}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <Button variant="outline" size="sm" onDoubleClick={() => openNote(c.id)} onClick={() => window.open(c.link || '#', '_blank')}>Abrir</Button>
-                  <Button size="sm" variant="secondary" onDoubleClick={() => openNote(c.id)} onClick={() => openNote(c.id)}>Descrição</Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      if (c.link && c.link !== "#") window.open(c.link, "_blank", "noopener,noreferrer");
+                    }}
+                  >
+                    Abrir
+                  </Button>
+                  <Button size="sm" variant="secondary" onClick={() => openNote(c.id)}>Descrição</Button>
                 </div>
               </div>
             ))}
