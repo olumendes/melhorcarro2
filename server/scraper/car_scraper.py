@@ -11,6 +11,19 @@ SCRAPER_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRAPER_DIR not in sys.path:
     sys.path.insert(0, SCRAPER_DIR)
 
+from extract_listings import (
+    apply_title_specs,
+    assign_km_and_place,
+    choose_price_amount,
+    classify_detail_labels,
+    doors_from_webmotors_url,
+    extract_listing_facts,
+    extract_ml_ad_links,
+    extract_olx_ad_links,
+    extract_webmotors_listings,
+    normalize_km,
+    year_from_webmotors_url,
+)
 from filter_urls import (
     loose_int,
     mercado_livre_ranges,
@@ -372,6 +385,7 @@ def add_dado(dado):
 def add_dado_improved(dado):
     # Normalize commonly used fields to improve downstream exports and ranking
     try:
+        apply_title_specs(dado)
         # PORTAS: prefer numeric only; ignore boolean answers like 'Sim'/'Não'
         portas_val = None
         for k in ("Portas", "portas"):
@@ -389,16 +403,7 @@ def add_dado_improved(dado):
         km_val = None
         for k in ("Quilometragem", "quilometragem", "KM", "km"):
             if k in dado and dado[k]:
-                s = str(dado[k])
-                m = re.search(r"([\d\.]+)\s*km", s, flags=re.I)
-                if m:
-                    km_val = m.group(1).replace('.', '') + " km"
-                else:
-                    m2 = re.search(r"([\d\.]+)", s)
-                    if m2:
-                        km_val = m2.group(1).replace('.', '') + " km"
-                    else:
-                        km_val = s.strip()
+                km_val = normalize_km(dado[k])
                 break
         if km_val:
             dado["Quilometragem"] = km_val
@@ -518,22 +523,24 @@ def extract_olx_details_from_html(html_text: str, forbidden_words: list) -> dict
     }
     try:
         body = html_text or ''
-        # Year
-        m = re.search(r"\b(19|20)\d{2}\b", body)
-        if m:
-            details['ano'] = m.group(0)
-        # Quilometragem
-        m = re.search(r"([\d\.]+)\s*km", body, flags=re.I)
-        if m:
-            details['quilometragem'] = m.group(1).replace('.', '') + ' km'
+        facts = extract_listing_facts(body)
+        if facts.get("ano"):
+            details["ano"] = facts["ano"]
+        if facts.get("quilometragem"):
+            details["quilometragem"] = facts["quilometragem"]
+        if facts.get("portas"):
+            details["portas"] = facts["portas"]
+        if facts.get("descricao"):
+            details["descricao"] = facts["descricao"]
         # Potencia (hp/cv)
         m = re.search(r"pot[eê]ncia[:\s\n]*([\d\.,]+\s*(hp|cv)?)", body, flags=re.I)
         if m:
             details['potenciaMotor'] = m.group(1).strip()
-        # Portas
-        m = re.search(r"\bportas?\b[:\s\n]*([\d]+)", body, flags=re.I)
-        if m:
-            details['portas'] = m.group(1)
+        # Portas only when the title did not already provide an unambiguous count
+        if not details['portas']:
+            m = re.search(r"\bportas?\b[:\s\n]*([2-5])\b", body, flags=re.I)
+            if m:
+                details['portas'] = m.group(1)
         # Direcao / Tipo de direcao
         m = re.search(r"\b(direc(?:ç|c)ao|direção|tipo de direção|tipo de direcao)[:\s\n]*([A-Za-zÀ-ú0-9 ]{2,30})", body, flags=re.I)
         if m:
@@ -591,8 +598,7 @@ def extract_details_seminovos_from_html(html_text: str, forbidden_words: list) -
                 key = normalize_text(p[1])
                 val = p[3].strip()
                 if 'quilometr' in key:
-                    m = re.search(r'([\d\.]+)\s*km', val, flags=re.I)
-                    details['quilometragem'] = (m.group(1).replace('.','') + ' km') if m else val
+                    details['quilometragem'] = normalize_km(val) or val
                 elif 'cambi' in key or 'transmiss' in key:
                     details['cambio'] = val
                 elif 'ano' in key:
@@ -605,18 +611,14 @@ def extract_details_seminovos_from_html(html_text: str, forbidden_words: list) -
                 elif 'cor' in key:
                     details['cor'] = val
         # fallback regex extractions
-        if not details['quilometragem']:
-            m = re.search(r'([\d\.]+)\s*km', body, flags=re.I)
-            if m:
-                details['quilometragem'] = m.group(1).replace('.', '') + ' km'
-        if not details['ano']:
-            m = re.search(r"\b(19|20)\d{2}\b", body)
-            if m:
-                details['ano'] = m.group(0)
-        if not details['portas']:
-            m = re.search(r"\bportas?\b[:\s\n]*([\d]+)", body, flags=re.I)
-            if m:
-                details['portas'] = m.group(1)
+        if not details['ano'] or not details['quilometragem'] or not details['portas']:
+            facts = extract_listing_facts(body)
+            if not details['ano']:
+                details['ano'] = facts.get('ano') or ''
+            if not details['quilometragem']:
+                details['quilometragem'] = facts.get('quilometragem') or ''
+            if not details['portas']:
+                details['portas'] = facts.get('portas') or ''
         if not details['cambio']:
             m = re.search(r"\b(c[âa]mbi[oõ]|transmiss)[:\s\n]*([A-Za-z0-9\s-]{3,30})", body, flags=re.I)
             if m:
@@ -700,11 +702,9 @@ def scraping_olx(filtros):
                 html_text = fetch_via_zenrows(page_url, api_key)
                 if not html_text:
                     continue
-                # try to find OLX ad links
-                matches = re.findall(r'href=["\'](https?://www\.olx\.com\.br/[^"]+)["\']', html_text, flags=re.I)
-                for m in matches:
-                    if m and m not in collected_links and '/autos-e-pecas/' in m:
-                        collected_links.append(m.split('?')[0])
+                for link in extract_olx_ad_links(html_text):
+                    if link not in collected_links:
+                        collected_links.append(link)
                 if len(collected_links) >= 200:
                     break
 
@@ -717,14 +717,17 @@ def scraping_olx(filtros):
                     if not d_html:
                         continue
                     details = extract_olx_details_from_html(d_html, forbidden)
-                    nome = ''
-                    mn = re.search(r'<h1[^>]*>([^<]+)</h1>', d_html, flags=re.I)
-                    if mn:
-                        nome = mn.group(1).strip()
-                    preco = ''
-                    mp = re.search(r'(?:R\$|R\s?\$)\s*[\d\.,]+', d_html)
-                    if mp:
-                        preco = mp.group(0)
+                    facts = extract_listing_facts(d_html)
+                    nome = facts.get("nome") or ""
+                    preco = facts.get("valor") or ""
+                    if facts.get("ano") and not details.get("ano"):
+                        details["ano"] = facts["ano"]
+                    if facts.get("quilometragem"):
+                        details["quilometragem"] = facts["quilometragem"]
+                    if facts.get("portas"):
+                        details["portas"] = facts["portas"]
+                    if facts.get("descricao") and not details.get("descricao"):
+                        details["descricao"] = facts["descricao"]
                     imagem = ''
                     mg = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', d_html, flags=re.I)
                     if mg:
@@ -1095,16 +1098,23 @@ def scraping_olx(filtros):
                             valor = ''
                     km = ''
                     motor = ''
+                    ano_card = ''
+                    combustivel_card = ''
+                    cambio_card = ''
                     try:
                         detalhes = anuncio.find_elements(By.CSS_SELECTOR, '.olx-adcard__detail')
-                        if detalhes:
-                            km = detalhes[0].get_attribute('aria-label') or ''
-                            # Try to extract motor from other detail elements
-                            for detalhe in detalhes:
-                                aria_label = detalhe.get_attribute('aria-label') or ''
-                                if 'motor' in aria_label.lower():
-                                    motor = aria_label.replace('Motor ', '').strip()
-                                    break
+                        labels = []
+                        for detalhe in detalhes:
+                            aria_label = detalhe.get_attribute('aria-label') or detalhe.text or ''
+                            if aria_label:
+                                labels.append(aria_label)
+                            if 'motor' in aria_label.lower() and not motor:
+                                motor = aria_label.replace('Motor ', '').strip()
+                        classified = classify_detail_labels(labels)
+                        km = classified["km"]
+                        ano_card = classified["ano"]
+                        combustivel_card = classified["combustivel"]
+                        cambio_card = classified["cambio"]
                     except:
                         km = ''
                     local = ''
@@ -1141,6 +1151,9 @@ def scraping_olx(filtros):
                         "Nome do Carro": nome,
                         "Valor": valor,
                         "KM": km,
+                        "Ano": ano_card,
+                        "Combustível": combustivel_card,
+                        "Câmbio": cambio_card,
                         "Motor": motor,
                         "Localização": local,
                         "Imagem": imagem,
@@ -1170,9 +1183,9 @@ def scraping_olx(filtros):
                         try:
                             logar(f"[OLX] Abrindo detalhes: {car_data['Nome do Carro']}")
                             details = extract_olx_details(driver, link, forbidden_words, listing_page_url)
-                            car_data.update({
+                            detail_fields = {
                                 "Ano": details["ano"],
-                                "Motor": details.get("motor", "") ,
+                                "Motor": details.get("motor", ""),
                                 "Potência do Motor": details["potenciaMotor"],
                                 "Portas": details["portas"],
                                 "Direção": details["direcao"],
@@ -1181,8 +1194,15 @@ def scraping_olx(filtros):
                                 "Combustível": details["combustivel"],
                                 "Quilometragem": details["quilometragem"],
                                 "Descrição": details["descricao"],
-                                "Palavras Proibidas": details["palavrasProibidas"]
+                                "Palavras Proibidas": details["palavrasProibidas"],
+                            }
+                            car_data.update({
+                                key: value
+                                for key, value in detail_fields.items()
+                                if value not in ("", None, [])
                             })
+                            if details.get("quilometragem"):
+                                car_data["KM"] = details["quilometragem"]
                         except Exception as e:
                             logar(f"[OLX] Erro ao capturar detalhes: {e}")
                             if isinstance(e, CaptchaRequiredError):
@@ -1648,13 +1668,23 @@ def scraping_webmotors(filtros):
                             logar(f"[WEBMOTORS][ZenRows] HTML salvo em {fname} (tamanho {len(html_text)} bytes)")
                         except Exception:
                             pass
-                        # Check if cards exist; if yes, break retries
-                        probe = re.search(r'(data-testid="vehicle_card_oem_container"|_Card_)', html_text, flags=re.I)
+                        # Cards are hydrated later. The catalog JSON is already in the HTML.
+                        probe = re.search(r'(catalogProps|data-testid="vehicle_card_oem_container")', html_text, flags=re.I)
                         if probe:
                             break
                     except Exception as e:
                         logar(f"[WEBMOTORS][ZenRows] Falha ao buscar pagina {page} com wait={w}: {e}")
                         continue
+
+                catalog_cars = extract_webmotors_listings(html_text or '', cidade=(filtros.get("cidade") or ""))
+                if catalog_cars:
+                    for car in catalog_cars:
+                        add_dado(car)
+                        total_added += 1
+                    page += 1
+                    if page > 50:
+                        break
+                    continue
 
                 cards = re.findall(r'(data-testid="vehicle_card_oem_container"[\s\S]*?</article>)', html_text or '', flags=re.I)
                 if not cards:
@@ -1824,17 +1854,30 @@ def scraping_webmotors(filtros):
                     nome = carro.find_element(By.CSS_SELECTOR, '[data-testid="vehicle_card_oem_title"]').text
                     preco = carro.find_element(By.CSS_SELECTOR, '[data-testid="vehicle_card_oem_price"]').text
                     km = carro.find_element(By.CSS_SELECTOR, '[data-testid="vehicle_card_oem_odometer"]').text
-                    local_elem = carro.find_elements(By.CSS_SELECTOR, '[data-testid="vehicle_card_oem_year"]')
-                    local = local_elem[0].find_element(By.XPATH, "../../..").text.split("\n")[-1] if local_elem else ""
+                    year_nodes = carro.find_elements(By.CSS_SELECTOR, '[data-testid="vehicle_card_oem_year"]')
+                    ano = year_nodes[0].text.strip() if year_nodes else ""
                     imagem_elem = carro.find_elements(By.TAG_NAME, "img")
                     imagem = imagem_elem[0].get_attribute("src") if imagem_elem else ""
-                    link = carro.find_element(By.TAG_NAME, "a").get_attribute("href")
+                    link = ""
+                    for anchor in carro.find_elements(By.CSS_SELECTOR, 'a[href]'):
+                        href = anchor.get_attribute("href") or ""
+                        if "/comprar/" in href:
+                            link = href
+                            break
+                    if not link:
+                        link = carro.find_element(By.TAG_NAME, "a").get_attribute("href")
+                    if link and link.startswith("/"):
+                        link = "https://www.webmotors.com.br" + link
+                    ano = year_from_webmotors_url(link) or ano
+                    portas = doors_from_webmotors_url(link)
 
                     add_dado({
                         "Nome do Carro": nome,
                         "Valor": preco,
                         "KM": km,
-                        "Localiza��ão": local,
+                        "Ano": ano,
+                        "Portas": portas,
+                        "Localização": (filtros.get("cidade") or "").replace("-", " ").title(),
                         "Imagem": imagem,
                         "Link": link,
                         "Portal": "Webmotors"
@@ -1874,18 +1917,22 @@ def extract_mercado_details_from_html(html_text: str, forbidden_words: list) -> 
     }
     try:
         body = html_text or ''
-        m = re.search(r"\b(19|20)\d{2}\b", body)
-        if m:
-            details['ano'] = m.group(0)
-        m = re.search(r"([\d\.]+)\s*km", body, flags=re.I)
-        if m:
-            details['quilometragem'] = m.group(1).replace('.', '') + ' km'
+        facts = extract_listing_facts(body)
+        if facts.get("ano"):
+            details["ano"] = facts["ano"]
+        if facts.get("quilometragem"):
+            details["quilometragem"] = facts["quilometragem"]
+        if facts.get("portas"):
+            details["portas"] = facts["portas"]
+        if facts.get("descricao"):
+            details["descricao"] = facts["descricao"]
         m = re.search(r"pot[eê]ncia[:\s\n]*([\d\.,]+\s*(hp|cv)?)", body, flags=re.I)
         if m:
             details['potenciaMotor'] = m.group(1).strip()
-        m = re.search(r"\bportas?\b[:\s\n]*([\d]+)", body, flags=re.I)
-        if m:
-            details['portas'] = m.group(1)
+        if not details['portas']:
+            m = re.search(r"\bportas?\b[:\s\n]*([2-5])\b", body, flags=re.I)
+            if m:
+                details['portas'] = m.group(1)
         m = re.search(r"\b(direc(?:ç|c)ao|direção|tipo de direção|tipo de direcao)[:\s\n]*([A-Za-zÀ-ú0-9 ]{2,30})", body, flags=re.I)
         if m:
             details['direcao'] = m.group(2).strip(); details['tipoDirecao'] = m.group(2).strip()
@@ -1948,10 +1995,9 @@ def scraping_mercado_livre(filtros):
                 if not html_text:
                     continue
                 # find product links
-                matches = re.findall(r'href=["\'](https?://[^"\']*mercadolivre\.com\.br[^"\']+)["\']', html_text, flags=re.I)
-                for m in matches:
-                    if m and m not in collected_links:
-                        collected_links.append(m.split('?')[0])
+                for link in extract_ml_ad_links(html_text):
+                    if link not in collected_links:
+                        collected_links.append(link)
                 if len(collected_links) >= 200:
                     break
 
@@ -1964,14 +2010,15 @@ def scraping_mercado_livre(filtros):
                     if not d_html:
                         continue
                     details = extract_mercado_details_from_html(d_html, forbidden)
-                    nome = ''
-                    mn = re.search(r'<h1[^>]*>([^<]+)</h1>', d_html, flags=re.I)
-                    if mn:
-                        nome = mn.group(1).strip()
-                    preco = ''
-                    mp = re.search(r'(?:R\$|R\s?\$)\s*[\d\.,]+', d_html)
-                    if mp:
-                        preco = mp.group(0)
+                    facts = extract_listing_facts(d_html)
+                    nome = facts.get("nome") or ""
+                    preco = facts.get("valor") or ""
+                    if facts.get("ano"):
+                        details["ano"] = facts["ano"]
+                    if facts.get("quilometragem"):
+                        details["quilometragem"] = facts["quilometragem"]
+                    if facts.get("portas"):
+                        details["portas"] = facts["portas"]
                     imagem = ''
                     mg = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', d_html, flags=re.I)
                     if mg:
@@ -2416,17 +2463,22 @@ def scraping_mercado_livre(filtros):
                     if not p:
                         p = card.find_elements(By.CLASS_NAME, "price-tag-fraction")
                     if p:
-                        valor = p[0].text
+                        valor = choose_price_amount([el.text for el in p])
 
                     local = ""
                     l = card.find_elements(By.CLASS_NAME, "poly-component__location")
                     if l:
                         local = l[0].text.strip()
 
-                    km = "N/A"
+                    km = ""
                     try:
-                        km_el = card.find_element(By.XPATH, ".//li[contains(text(),'Km')]")
-                        km = km_el.text
+                        km_bits = []
+                        for item in card.find_elements(By.CSS_SELECTOR, "li"):
+                            text = item.text or ""
+                            if re.search(r"km\b", text, flags=re.I):
+                                km_bits.append(text)
+                        if km_bits:
+                            km = normalize_km(max(km_bits, key=loose_int))
                     except Exception:
                         pass
 
@@ -2438,7 +2490,7 @@ def scraping_mercado_livre(filtros):
                     if nome:
                         car_data_ml = {
                             "Nome do Carro": nome,
-                            "Valor": f"R$ {valor}" if valor else "Preço não informado",
+                            "Valor": valor or "Preço não informado",
                             "KM": km,
                             "Localização": local or localizacao.replace('-', ' ').title(),
                             "Imagem": imagem,
@@ -3687,14 +3739,19 @@ def scraping_localiza(filtros):
                     if preco_el:
                         valor = preco_el.text.split("\n")[0].strip()
 
-                    # KM
-                    km = "N/A"
+                    # KM and city are not in a fixed order on the card.
+                    km = ""
                     detalhes = card.find_elements(By.CSS_SELECTOR, ".mui-rsig1c, .details, [class*='km'], li")
-                    if detalhes:
+                    detail_texts = []
+                    for detalhe in detalhes:
                         try:
-                            km = detalhes[0].text.strip()
-                        except:
-                            pass
+                            text = detalhe.text.strip()
+                        except Exception:
+                            text = ""
+                        if text:
+                            detail_texts.append(text)
+                    km_from_details, place_from_details = assign_km_and_place(detail_texts)
+                    km = km_from_details
 
                     # Local
                     local = ""
@@ -3706,6 +3763,8 @@ def scraping_localiza(filtros):
                             break
                     if local_el:
                         local = local_el.text.strip()
+                    if not local:
+                        local = place_from_details
 
                     # Link
                     link = ""
@@ -3804,9 +3863,7 @@ def scraping_unidas(filtros):
         if km_max is not None:
             path_parts.append(f"kmfim-{km_max}")
 
-        # Year: if only min provided, mirror to anofim as well
-        if ano_min is not None and (ano_max is None):
-            ano_max = ano_min
+        # A missing maximum must not collapse the search to a single year.
         if ano_min is not None:
             path_parts.append(f"anoini-{ano_min}")
         if ano_max is not None:
@@ -3972,24 +4029,19 @@ def scraping_unidas(filtros):
                     if preco_el:
                         valor = preco_el.text.strip()
 
-                    # KM e Local
-                    km = "N/A"
+                    # KM e Local. The first chip is not always the city.
+                    km = ""
                     local = ""
                     details = card.find_elements(By.CSS_SELECTOR, ".details, li, [class*='km'], [class*='local']")
-                    if details:
+                    detail_texts = []
+                    for detail in details:
                         try:
-                            if len(details) > 1:
-                                km = details[1].text.strip() or km
-                                local = details[0].text.strip() or local
-                            else:
-                                for d in details:
-                                    txt = d.text.lower()
-                                    if 'km' in txt:
-                                        km = d.text.strip()
-                                    if any(k in txt for k in ['bh', 'belo', 'mg']):
-                                        local = d.text.strip()
-                        except:
-                            pass
+                            text = detail.text.strip()
+                        except Exception:
+                            text = ""
+                        if text and text not in detail_texts:
+                            detail_texts.append(text)
+                    km, local = assign_km_and_place(detail_texts)
 
                     # Link
                     link = ""
