@@ -13,6 +13,10 @@ except Exception:
     pd = None
 
 ROOT = os.path.dirname(os.path.dirname(__file__)) if os.path.dirname(__file__) else os.getcwd()
+SCRAPER_DIR = os.path.join(ROOT, "server", "scraper")
+if SCRAPER_DIR not in sys.path:
+    sys.path.insert(0, SCRAPER_DIR)
+from filter_urls import location_fields
 SCRAPER_SCRIPT = os.path.join(ROOT, "server", "scraper", "car_scraper.py")
 STOP_SIGNAL_PATH = os.path.join(os.getcwd(), "STOP_SIGNAL.txt")
 STATE_FILE = os.path.join(os.getcwd(), "app_state.json")
@@ -158,7 +162,7 @@ class ScraperApp:
         # Filters column
         self.cidade = ft.TextField(label="Localização (cidade)", value="belo-horizonte", width=280)
         self.ano_min = ft.TextField(label="Ano Mínimo", value="2014", width=140)
-        self.ano_max = ft.TextField(label="Ano Máximo", value="2025", width=140)
+        self.ano_max = ft.TextField(label="Ano Máximo", value=str(time.localtime().tm_year), width=140)
         self.preco_min = ft.TextField(label="Preço Mínimo (R$)", value="0", width=140)
         self.preco_max = ft.TextField(label="Preço Máximo (R$)", value="20000", width=140)
         self.km_min = ft.TextField(label="KM Mínimo", value="", width=140)
@@ -782,6 +786,7 @@ class ScraperApp:
 
         filters = {
             "cidade": self.cidade.value,
+            **location_fields(self.cidade.value or ""),
             "anoMin": self.ano_min.value,
             "anoMax": self.ano_max.value,
             "precoMin": self.preco_min.value,

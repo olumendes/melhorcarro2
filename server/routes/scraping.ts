@@ -1,7 +1,9 @@
 import { RequestHandler } from "express";
 import path from "path";
-import { spawn } from "child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "child_process";
 import fs from "fs";
+import { isBeloHorizonteRegion, parseLocaleInteger, placeIncludes } from "../../shared/numbers";
+import { fallbackCityCode } from "../../shared/locations";
 
 // Track spawned Python child processes so we can attempt to terminate them from /api/scraping/stop
 const activePythonChildren = new Set<any>();
@@ -120,6 +122,60 @@ interface PythonExecutionResult {
   exitCode: number;
 }
 
+function spawnPythonProcess(
+  scriptPath: string,
+  filtersJson: string,
+): Promise<ChildProcessWithoutNullStreams> {
+  const candidates = buildPythonCandidates();
+
+  const tryCandidate = (
+    index: number,
+    lastError: unknown,
+  ): Promise<ChildProcessWithoutNullStreams> => {
+    if (index >= candidates.length) {
+      const error = new Error(
+        "Nenhum interpretador Python disponível para executar o scraper.",
+      );
+      (error as { cause?: unknown }).cause = lastError;
+      return Promise.reject(error);
+    }
+
+    const [command, ...baseArgs] = candidates[index];
+    const args = baseArgs.concat([scriptPath, filtersJson]);
+    return new Promise((resolve, reject) => {
+      const child = spawn(command, args, {
+        stdio: ["ignore", "pipe", "pipe"],
+        env: scraperPythonEnv(),
+      });
+
+      const onError = (error: NodeJS.ErrnoException) => {
+        child.off("spawn", onSpawn);
+        if (error?.code === "ENOENT") {
+          resolve(tryCandidate(index + 1, error));
+          return;
+        }
+        reject(error);
+      };
+      const onSpawn = () => {
+        child.off("error", onError);
+        try {
+          activePythonChildren.add(child);
+          child.on("close", () => activePythonChildren.delete(child));
+          child.on("error", () => activePythonChildren.delete(child));
+        } catch {
+          // The stop route still covers children registered above.
+        }
+        resolve(child);
+      };
+
+      child.once("error", onError);
+      child.once("spawn", onSpawn);
+    });
+  };
+
+  return tryCandidate(0, null);
+}
+
 function runPythonCommand(
   command: string,
   args: string[],
@@ -216,17 +272,9 @@ function loadFallbackCars(): CarData[] {
     return cachedFallbackCars;
   }
 
-  // Some bundlers may provide a browser build of xlsx without readFile
-  if (!(XLSX as any).readFile || typeof (XLSX as any).readFile !== "function") {
-    console.warn(
-      "XLSX.readFile indisponível neste runtime; ignorando fallback Excel.",
-    );
-    cachedFallbackCars = [];
-    return cachedFallbackCars;
-  }
-
   try {
-    const workbook = (XLSX as any).readFile(filePath);
+    // Namespace imports of xlsx expose read(), not readFile().
+    const workbook = XLSX.read(fs.readFileSync(filePath));
     const sheetName = workbook.SheetNames[0];
     const worksheet = workbook.Sheets[sheetName];
     const rows = XLSX.utils.sheet_to_json<Record<string, any>>(worksheet, {
@@ -283,21 +331,13 @@ function loadFallbackCars(): CarData[] {
 }
 
 function extractNumericValue(value: unknown): number {
-  if (value === null || value === undefined) return 0;
-  const digits = String(value).replace(/[^\d]/g, "");
-  if (!digits) return 0;
-  const parsed = parseInt(digits, 10);
-  return Number.isNaN(parsed) ? 0 : parsed;
+  return parseLocaleInteger(value) ?? 0;
 }
 
 function parseOptionalNumber(value: unknown): number | null {
   if (value === null || value === undefined) return null;
-  const str = String(value).trim();
-  if (!str) return null;
-  const digits = str.replace(/[^\d]/g, "");
-  if (!digits) return null;
-  const parsed = parseInt(digits, 10);
-  return Number.isNaN(parsed) ? null : parsed;
+  if (String(value).trim() === "") return null;
+  return parseLocaleInteger(value);
 }
 
 function extractYearFromText(text: string): number | null {
@@ -321,9 +361,9 @@ function matchesFallbackFilters(
     return false;
   }
 
-  const cidadeFiltro = (filters.cidade || "").trim().toLowerCase();
-  if (cidadeFiltro && cidadeFiltro !== "belo-horizonte") {
-    if (!car["Localização"].toLowerCase().includes(cidadeFiltro)) {
+  const cidadeFiltro = (filters.cidade || "").trim();
+  if (cidadeFiltro && !isBeloHorizonteRegion(cidadeFiltro)) {
+    if (!placeIncludes(car["Localização"], cidadeFiltro)) {
       return false;
     }
   }
@@ -497,22 +537,25 @@ export const handleScraping: RequestHandler = async (req, res) => {
       cidade: filters.cidade || "belo-horizonte",
       cidade_uf: filters.cidadeUf || "mg-belo-horizonte",
       cidade_ml: filters.cidadeMl || "belo-horizonte-minas-gerais",
-      cidade_codigo: filters.cidadeCodigo || "2700",
-      ano_min: parseInt((filters.anoMin as any) || "2014"),
-      ano_max: parseInt((filters.anoMax as any) || String(new Date().getFullYear())),
-      preco_min: parseInt((filters.precoMin as any) || "0"),
-      preco_max: filters.precoMax ? parseInt((filters.precoMax as any)) : undefined,
+      cidade_codigo: fallbackCityCode(filters.cidade, filters.cidadeCodigo),
+      ano_min: parseLocaleInteger(filters.anoMin) ?? 2014,
+      ano_max:
+        parseLocaleInteger(filters.anoMax) ?? new Date().getFullYear(),
+      preco_min: parseLocaleInteger(filters.precoMin) ?? 0,
+      preco_max: filters.precoMax
+        ? parseLocaleInteger(filters.precoMax) ?? undefined
+        : undefined,
       km_min:
         filters.kmMin !== undefined &&
         filters.kmMin !== null &&
         String(filters.kmMin).trim() !== ""
-          ? parseInt(String(filters.kmMin))
+          ? parseLocaleInteger(filters.kmMin) ?? undefined
           : undefined,
       km_max:
         filters.kmMax !== undefined &&
         filters.kmMax !== null &&
         String(filters.kmMax).trim() !== ""
-          ? parseInt(String(filters.kmMax))
+          ? parseLocaleInteger(filters.kmMax) ?? undefined
           : undefined,
       marca: filters.marca || "",
       modelo: filters.modelo || "",
@@ -617,36 +660,15 @@ export const handleScraping: RequestHandler = async (req, res) => {
 
       // spawn python in background and forward its stdout to the worker
       (async () => {
-        const candidates = buildPythonCandidates();
-        let child: any = null;
-
-        for (const candidate of candidates) {
-          try {
-            const cmd = candidate[0];
-            const args = candidate.slice(1).concat([scriptPath, filtersJson]);
-            console.log(
-              `Tentando iniciar Python (worker mode): ${cmd} ${args.join(" ")}`,
-            );
-            child = spawn(cmd, args, {
-              stdio: ["ignore", "pipe", "pipe"],
-              env: scraperPythonEnv(),
-            });
-            // register worker child
-            try {
-              activePythonChildren.add(child);
-              child.on("close", () => activePythonChildren.delete(child));
-              child.on("error", () => activePythonChildren.delete(child));
-            } catch (e) {}
-            break;
-          } catch (err) {
-            console.warn(
-              "Falha ao spawn python candidate (worker mode)",
-              candidate,
-              err,
-            );
-            child = null;
-            continue;
-          }
+        let child: ChildProcessWithoutNullStreams;
+        try {
+          child = await spawnPythonProcess(scriptPath, filtersJson);
+        } catch (error) {
+          console.error(
+            "Nenhum interpretador Python disponível para spawn (worker mode).",
+            error,
+          );
+          child = null as any;
         }
 
         if (!child) {
@@ -716,7 +738,7 @@ export const handleScraping: RequestHandler = async (req, res) => {
         });
 
         child.stderr.on("data", (data: string) => {
-          doPublish("error", data.toString());
+          doPublish("log", data.toString());
         });
 
         child.on("close", (code: number) => {
@@ -740,32 +762,12 @@ export const handleScraping: RequestHandler = async (req, res) => {
 
       console.log("🌊 Iniciando streaming SSE para o cliente");
 
-      const candidates = buildPythonCandidates();
-      let child: any = null;
-      let started = false;
-
-      for (const candidate of candidates) {
-        try {
-          const cmd = candidate[0];
-          const args = candidate.slice(1).concat([scriptPath, filtersJson]);
-          console.log(`Tentando iniciar Python: ${cmd} ${args.join(" ")}`);
-          child = spawn(cmd, args, {
-            stdio: ["ignore", "pipe", "pipe"],
-            env: scraperPythonEnv(),
-          });
-          // register streaming child so it can be signalled by /api/scraping/stop
-          try {
-            activePythonChildren.add(child);
-            child.on("close", () => activePythonChildren.delete(child));
-            child.on("error", () => activePythonChildren.delete(child));
-          } catch (e) {}
-          started = true;
-          break;
-        } catch (err) {
-          console.warn("Falha ao spawn python candidate", candidate, err);
-          child = null;
-          continue;
-        }
+      let child: ChildProcessWithoutNullStreams | null = null;
+      try {
+        child = await spawnPythonProcess(scriptPath, filtersJson);
+      } catch (err) {
+        console.warn("Falha ao spawn python", err);
+        child = null;
       }
 
       if (!child) {
@@ -828,7 +830,7 @@ export const handleScraping: RequestHandler = async (req, res) => {
       });
 
       child.stderr.on("data", (data: string) => {
-        sendEvent("error", data.toString());
+        sendEvent("log", data.toString());
       });
 
       child.on("close", (code: number) => {

@@ -1,4 +1,5 @@
 import { CarData } from './excel-utils';
+import { extractYear, parseLocaleInteger } from '@shared/numbers';
 
 export interface PreferenceRanking {
   quilometragem: number;
@@ -18,12 +19,28 @@ export interface ScoredCar extends CarData {
 }
 
 /**
- * Extract numeric value from string (e.g., "55.086 km" -> 55086)
+ * First number in a spec, keeping Brazilian thousand separators intact.
+ * "55.086 km" -> 55086. "1.6 16v" -> 16 (displacement), not 1616.
  */
-function extractNumeric(value: string): number {
-  const matches = value.match(/\d+/g);
-  if (!matches) return 0;
-  return parseInt(matches.join(''), 10);
+function extractMeasurement(value: string): number {
+  if (!value) return 0;
+  const horsepower = value.match(/(\d+(?:[.,]\d+)?)\s*(cv|hp)\b/i);
+  if (horsepower) {
+    return Math.round(parseFloat(horsepower[1].replace(',', '.')));
+  }
+  const displacement = value.match(/(\d+[.,]\d+)/);
+  if (displacement) {
+    const liters = parseFloat(displacement[1].replace(',', '.'));
+    if (liters > 0 && liters < 20) return Math.round(liters * 10);
+  }
+  return parseLocaleInteger(value) ?? 0;
+}
+
+function extractDoors(value: string): number {
+  const match = String(value || '').match(/\d+/);
+  if (!match) return 0;
+  const doors = parseInt(match[0], 10);
+  return doors > 0 && doors <= 6 ? doors : 0;
 }
 
 /**
@@ -56,39 +73,38 @@ export function calculateCarScore(
 ): ScoredCar {
   // Extract values from all cars for normalization
   const allKMs = allCars
-    .map((c) => extractNumeric(c.km || '0'))
+    .map((c) => extractMeasurement(c.km || ''))
     .filter((km) => km > 0);
   const allPotenciaMotor = allCars
-    .map((c) => extractNumeric(c.potenciaMotor || '0'))
+    .map((c) => extractMeasurement(c.potenciaMotor || c.motor || ''))
     .filter((m) => m > 0);
   const allPortas = allCars
-    .map((c) => extractNumeric(c.portas || '0'))
+    .map((c) => extractDoors(c.portas || ''))
     .filter((p) => p > 0);
   const allAnos = allCars
-    .map((c) => extractNumeric(c.ano || '0'))
+    .map((c) => extractYear(c.ano) || extractYear(c.nome) || 0)
     .filter((a) => a > 0);
 
-  // Extract car values
-  const carKm = extractNumeric(car.km || '0');
-  const carPotenciaMotor = extractNumeric(car.potenciaMotor || '0');
-  const carPortas = extractNumeric(car.portas || '0');
-  const carAno = extractNumeric(car.ano || '0');
+  // Missing values stay neutral. Treating them as 0 made an unknown km
+  // score better than every real mileage.
+  const carKm = extractMeasurement(car.km || '');
+  const carPotenciaMotor = extractMeasurement(car.potenciaMotor || car.motor || '');
+  const carPortas = extractDoors(car.portas || '');
+  const carAno = extractYear(car.ano) || extractYear(car.nome) || 0;
 
-  // Normalize scores (0-100)
-  const kmScore = allKMs.length > 0 ? normalizeValue(carKm, 'km', allKMs) : 50;
-  const potenciaMotorScore = allPotenciaMotor.length > 0 ? normalizeValue(carPotenciaMotor, 'potenciaMotor', allPotenciaMotor) : 50;
-  const portasScore = allPortas.length > 0 ? normalizeValue(carPortas, 'portas', allPortas) : 50;
-  const anoScore = allAnos.length > 0 ? normalizeValue(carAno, 'ano', allAnos) : 50;
+  const kmScore = carKm > 0 && allKMs.length > 0 ? normalizeValue(carKm, 'km', allKMs) : 50;
+  const potenciaMotorScore = carPotenciaMotor > 0 && allPotenciaMotor.length > 0 ? normalizeValue(carPotenciaMotor, 'potenciaMotor', allPotenciaMotor) : 50;
+  const portasScore = carPortas > 0 && allPortas.length > 0 ? normalizeValue(carPortas, 'portas', allPortas) : 50;
+  const anoScore = carAno > 0 && allAnos.length > 0 ? normalizeValue(carAno, 'ano', allAnos) : 50;
 
-  // Calculate weighted score using ranking weights
-  // Weights: higher number = higher importance
   const totalWeight = ranking.quilometragem + ranking.potenciaMotor + ranking.portas + ranking.ano;
-  const weightedScore =
-    (kmScore * ranking.quilometragem +
-      potenciaMotorScore * ranking.potenciaMotor +
-      portasScore * ranking.portas +
-      anoScore * ranking.ano) /
-    totalWeight;
+  const weightedScore = totalWeight > 0
+    ? (kmScore * ranking.quilometragem +
+        potenciaMotorScore * ranking.potenciaMotor +
+        portasScore * ranking.portas +
+        anoScore * ranking.ano) /
+      totalWeight
+    : 0;
 
   return {
     ...car,

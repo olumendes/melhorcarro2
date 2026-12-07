@@ -11,6 +11,13 @@ SCRAPER_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRAPER_DIR not in sys.path:
     sys.path.insert(0, SCRAPER_DIR)
 
+from filter_urls import (
+    loose_int,
+    mercado_livre_ranges,
+    olx_location_suffix,
+    slugify,
+    webmotors_location,
+)
 from playwright_compat import BrowserOptions, By, ChromeOptions, EC, Keys, WebDriverWait, webdriver
 
 try:
@@ -18,21 +25,6 @@ try:
 except Exception:  # pragma: no cover
     normalize_captcha_options = None
     resolve_captcha_for_driver = None
-
-
-def slugify(s: str) -> str:
-    if not s:
-        return ''
-    s = str(s).strip().lower()
-    # remove accents
-    s = unicodedata.normalize('NFKD', s)
-    s = ''.join(ch for ch in s if not unicodedata.combining(ch))
-    # remove invalid chars
-    s = re.sub(r'[^a-z0-9\s-]', '', s)
-    # spaces to hyphens
-    s = re.sub(r'\s+', '-', s)
-    s = re.sub(r'-+', '-', s)
-    return s
 
 
 def normalize_text(s: str) -> str:
@@ -657,25 +649,26 @@ def scraping_olx(filtros):
             logar("[OLX][ZenRows] Usando ZenRows para buscar listagens e detalhes")
             forbidden_words = filtros.get("forbiddenWords", []) or []
             # Build base URL using the same filters as the browser path
-            cidade = (filtros.get("cidade") or "belo-horizonte").strip().lower().replace(" ", "-")
-            cidade = ''.join(ch for ch in cidade if ch.isalnum() or ch == '-')
-            sub_cidade = f"/grande-belo-horizonte/{cidade}" if cidade and cidade != "belo-horizonte" else ""
-            base = f"https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/estado-mg/belo-horizonte-e-regiao{sub_cidade}"
+            olx_loc = olx_location_suffix(
+                filtros.get("cidade") or "",
+                filtros.get("cidadeUf") or filtros.get("cidade_uf") or "",
+            )
+            base = f"https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/{olx_loc}"
 
             modelo_slug = slugify(filtros.get("modelo") or '')
             carroceria_slug = slugify(filtros.get("carroceria") or '')
             if not filtros.get("marca") and carroceria_slug:
-                base = f"https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/{carroceria_slug}/estado-mg/belo-horizonte-e-regiao{sub_cidade}"
+                base = f"https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/{carroceria_slug}/{olx_loc}"
             elif filtros.get("marca"):
                 marca_slug = slugify(filtros.get("marca"))
                 if modelo_slug and carroceria_slug:
-                    base = f"https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/{marca_slug}/{modelo_slug}/{carroceria_slug}/estado-mg/belo-horizonte-e-regiao{sub_cidade}"
+                    base = f"https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/{marca_slug}/{modelo_slug}/{carroceria_slug}/{olx_loc}"
                 elif modelo_slug:
-                    base = f"https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/{marca_slug}/{modelo_slug}/estado-mg/belo-horizonte-e-regiao{sub_cidade}"
+                    base = f"https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/{marca_slug}/{modelo_slug}/{olx_loc}"
                 elif carroceria_slug:
-                    base = f"https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/{marca_slug}/{carroceria_slug}/estado-mg/belo-horizonte-e-regiao{sub_cidade}"
+                    base = f"https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/{marca_slug}/{carroceria_slug}/{olx_loc}"
                 else:
-                    base = f"https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/{marca_slug}/estado-mg/belo-horizonte-e-regiao{sub_cidade}"
+                    base = f"https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/{marca_slug}/{olx_loc}"
 
             filtros_url = []
             preco_min = filter_value(filtros, "precoMin", "preco_min")
@@ -779,12 +772,12 @@ def scraping_olx(filtros):
         capture_details = filtros.get("capture_details", True)
 
         # Gerar URL da OLX baseada nos filtros
-        cidade = (filtros.get("cidade") or "belo-horizonte").strip().lower().replace(" ", "-")
-        # limpar caracteres especiais para slug
-        cidade = ''.join(ch for ch in cidade if ch.isalnum() or ch == '-')
-        sub_cidade = f"/grande-belo-horizonte/{cidade}" if cidade and cidade != "belo-horizonte" else ""
+        olx_loc = olx_location_suffix(
+            filtros.get("cidade") or "",
+            filtros.get("cidadeUf") or filtros.get("cidade_uf") or "",
+        )
 
-        base = f"https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/estado-mg/belo-horizonte-e-regiao{sub_cidade}"
+        base = f"https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/{olx_loc}"
         filtros_url = []
 
         modelo_slug = slugify(filtros.get("modelo") or '')
@@ -792,17 +785,17 @@ def scraping_olx(filtros):
 
         # If no brand provided but carroceria is, use /carroceria/ path
         if not filtros.get("marca") and carroceria_slug:
-            base = f"https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/{carroceria_slug}/estado-mg/belo-horizonte-e-regiao{sub_cidade}"
+            base = f"https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/{carroceria_slug}/{olx_loc}"
         elif filtros.get("marca"):
             marca_slug = slugify(filtros.get("marca"))
             if modelo_slug and carroceria_slug:
-                base = f"https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/{marca_slug}/{modelo_slug}/{carroceria_slug}/estado-mg/belo-horizonte-e-regiao{sub_cidade}"
+                base = f"https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/{marca_slug}/{modelo_slug}/{carroceria_slug}/{olx_loc}"
             elif modelo_slug:
-                base = f"https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/{marca_slug}/{modelo_slug}/estado-mg/belo-horizonte-e-regiao{sub_cidade}"
+                base = f"https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/{marca_slug}/{modelo_slug}/{olx_loc}"
             elif carroceria_slug:
-                base = f"https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/{marca_slug}/{carroceria_slug}/estado-mg/belo-horizonte-e-regiao{sub_cidade}"
+                base = f"https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/{marca_slug}/{carroceria_slug}/{olx_loc}"
             else:
-                base = f"https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/{marca_slug}/estado-mg/belo-horizonte-e-regiao{sub_cidade}"
+                base = f"https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/{marca_slug}/{olx_loc}"
 
         preco_min = filter_value(filtros, "precoMin", "preco_min")
         preco_max = filter_value(filtros, "precoMax", "preco_max")
@@ -1137,8 +1130,8 @@ def scraping_olx(filtros):
                         km_numbers = ''.join(ch for ch in km if ch.isdigit())
                         if km_numbers:
                             vkm = int(km_numbers)
-                            kmin = int(filtros.get('kmMin') or filtros.get('km_min') or 0)
-                            kmax = int(filtros.get('kmMax') or filtros.get('km_max') or 0) or 10**9
+                            kmin = loose_int(filtros.get('kmMin') if filtros.get('kmMin') not in (None, "") else filtros.get('km_min'))
+                            kmax = loose_int(filtros.get('kmMax') if filtros.get('kmMax') not in (None, "") else filtros.get('km_max')) or 10**9
                             if vkm < kmin or vkm > kmax:
                                 continue
                     except Exception:
@@ -1573,22 +1566,7 @@ def scraping_webmotors(filtros):
         modelo_slug = slugify(filtros.get('modelo') or '')
         carroceria_slug = filtros.get('carroceria') or filtros.get('carroceria')
 
-        # Derive UF (state) and optional city path for Webmotors
-        uf = (cidade_uf_in.split('-')[0] or 'mg').lower()
-        city_slug = slugify(cidade_nome) if cidade_nome else ''
-        # Map full state names to UF if user typed state in cidade
-        STATE_NAME_TO_UF = {
-            'minas-gerais': 'mg', 'sao-paulo': 'sp', 'são-paulo': 'sp', 'rio-de-janeiro': 'rj',
-            'espirito-santo': 'es', 'esp��rito-santo': 'es', 'parana': 'pr', 'paraná': 'pr',
-        }
-        if city_slug in STATE_NAME_TO_UF:
-            uf = STATE_NAME_TO_UF[city_slug]
-            city_slug = ''
-        # Build path segment: state-only (e.g., /carros/mg) or state-city (e.g., /carros/mg-contagem)
-        if city_slug and city_slug != 'belo-horizonte':
-            cidade_path = f"{uf}-{city_slug}"
-        else:
-            cidade_path = uf
+        cidade_path, estadocidade_val = webmotors_location(cidade_uf_in, cidade_nome)
 
         # Build path: include marca/modelo after location if provided
         path_prefix = f"https://www.webmotors.com.br/carros/{cidade_path}"
@@ -1597,30 +1575,33 @@ def scraping_webmotors(filtros):
         elif marca_slug:
             path_prefix += f"/{marca_slug}"
 
-        base = f"{path_prefix}/de.{ano_min}?"
+        base = f"{path_prefix}/de.{loose_int(ano_min, 2014)}?"
 
-        # Compute estadocidade: "Minas Gerais-Contagem" or just "Minas Gerais"
-        UF_TO_STATE_NAME = {
-            'mg': 'Minas Gerais', 'sp': 'São Paulo', 'rj': 'Rio de Janeiro', 'es': 'Espírito Santo', 'pr': 'Paraná'
-        }
-        state_name = UF_TO_STATE_NAME.get(uf, uf.upper())
-        if '-' in cidade_path:
-            city_title = city_slug.replace('-', ' ').title()
-            estadocidade_val = f"{state_name}-{city_title}"
-        else:
-            estadocidade_val = state_name
+        ano_max = filtros.get("anoMax", filtros.get("ano_max"))
+        preco_min = filtros.get("precoMin", filtros.get("preco_min"))
+        km_min = filtros.get("kmMin", filtros.get("km_min"))
 
         params = [
             "lkid=1022",
             "tipoveiculo=carros",
             f"estadocidade={quote(estadocidade_val)}",
-            f"anode={ano_min}",
+            f"anode={loose_int(ano_min, 2014)}",
             "page=1"
         ]
-        if preco_max is not None:
-            params.append(f"precoate={preco_max}")
-        if km_max is not None:
-            params.append(f"kmate={km_max}")
+        if ano_max not in (None, ""):
+            params.append(f"anoate={loose_int(ano_max)}")
+        if preco_min not in (None, "", 0, "0"):
+            preco_min_val = loose_int(preco_min)
+            if preco_min_val:
+                params.append(f"precode={preco_min_val}")
+        if preco_max not in (None, ""):
+            params.append(f"precoate={loose_int(preco_max)}")
+        if km_min not in (None, "", 0, "0"):
+            km_min_val = loose_int(km_min)
+            if km_min_val:
+                params.append(f"kmde={km_min_val}")
+        if km_max not in (None, ""):
+            params.append(f"kmate={loose_int(km_max)}")
         if carroceria_slug:
             params.append(f"carroceria={carroceria_slug}")
         if filtros.get('marca'):
@@ -1954,20 +1935,7 @@ def scraping_mercado_livre(filtros):
                 base_url = "https://lista.mercadolivre.com.br/veiculos/"
 
             # append filters to the URL consistently with the listing path
-            filtros_path = []
-            has_price = bool(filtros.get('precoMin') or filtros.get('preco_min'))
-            has_km = bool(filtros.get('kmMin') or filtros.get('km_min'))
-            has_year = bool(filtros.get('anoMin') or filtros.get('ano_min'))
-            if has_price:
-                price_min_val = int(filtros.get('precoMin') or filtros.get('preco_min') or 0)
-                price_max_val = int(filtros.get('precoMax') or filtros.get('preco_max') or price_min_val or 0)
-                filtros_path.append(f"_PriceRange_{price_min_val}-{price_max_val}")
-            if has_km:
-                km_min_val = int(filtros.get('kmMin') or filtros.get('km_min') or 0)
-                km_max_val = int(filtros.get('kmMax') or filtros.get('km_max') or 999999)
-                filtros_path.append(f"_KILOMETERS_{km_min_val}km-{km_max_val}km")
-            if has_year:
-                filtros_path.append(f"_YearRange_{int(filtros.get('anoMin') or filtros.get('ano_min'))}-0")
+            filtros_path = list(mercado_livre_ranges(filtros)["tokens"])
             if filtros_path and "_NoIndex_True" not in filtros_path:
                 filtros_path.append("_NoIndex_True")
 
@@ -2051,23 +2019,17 @@ def scraping_mercado_livre(filtros):
         localizacao_raw = filtros.get("cidadeMl") or filtros.get("cidade") or filtros.get("cidade_ml") or "belo-horizonte-minas-gerais"
         localizacao = slugify(localizacao_raw)
 
-        def parse_int_filter(value, default=0):
-            try:
-                if value is None:
-                    return default
-                text = str(value).strip()
-                if not text:
-                    return default
-                cleaned = re.sub(r"[^0-9]", "", text)
-                return int(cleaned) if cleaned else default
-            except Exception:
-                return default
-
-        ano_min = parse_int_filter(filtros.get("anoMin") or filtros.get("ano_min"), 0)
-        preco_min = parse_int_filter(filtros.get("precoMin") or filtros.get("preco_min"), 0)
-        preco_max = parse_int_filter(filtros.get("precoMax") or filtros.get("preco_max"), 0)
-        km_min = parse_int_filter(filtros.get("kmMin") or filtros.get("km_min"), 0)
-        km_max = parse_int_filter(filtros.get("kmMax") or filtros.get("km_max"), 0)
+        ml_ranges = mercado_livre_ranges(filtros)
+        ano_min = ml_ranges["ano_min"]
+        preco_min = ml_ranges["preco_min"]
+        preco_max = ml_ranges["preco_max"]
+        price_min_val = ml_ranges["price_min_val"]
+        price_max_val = ml_ranges["price_max_val"]
+        km_min = ml_ranges["km_min"]
+        km_max = ml_ranges["km_max"]
+        has_price = ml_ranges["has_price"]
+        has_km = ml_ranges["has_km"]
+        has_year = ml_ranges["has_year"]
 
         base_url = "https://lista.mercadolivre.com.br/veiculos/"
 
@@ -2087,25 +2049,7 @@ def scraping_mercado_livre(filtros):
         else:
             base_url += "carros-caminhonetes/"
 
-        filtros_path: list[str] = []
-        has_price = bool(preco_min or preco_max)
-        has_km = bool(km_min or km_max)
-        has_year = bool(ano_min)
-
-        if has_price:
-            price_min_val = preco_min if preco_min else 0
-            price_max_val = preco_max if preco_max else price_min_val or 0
-            if price_max_val and price_min_val and price_min_val > price_max_val:
-                price_min_val, price_max_val = price_max_val, price_min_val
-            filtros_path.append(f"_PriceRange_{price_min_val}-{price_max_val}")
-        if has_km:
-            km_min_val = km_min if km_min else 0
-            km_max_val = km_max if km_max else 999999
-            if km_max_val and km_min_val and km_min_val > km_max_val:
-                km_min_val, km_max_val = km_max_val, km_min_val
-            filtros_path.append(f"_KILOMETERS_{km_min_val}km-{km_max_val}km")
-        if has_year:
-            filtros_path.append(f"_YearRange_{ano_min}-0")
+        filtros_path: list[str] = list(ml_ranges["tokens"])
 
         carroceria_raw = filtros.get('carroceria') or ''
         carroceria_code = None

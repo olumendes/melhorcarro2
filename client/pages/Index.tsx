@@ -52,6 +52,8 @@ import {
   scoreAndRankCars,
   type ScoredCar,
 } from "@/lib/ranking-utils";
+import { extractYear, parseLocaleInteger, placeIncludes, isBeloHorizonteRegion } from "@shared/numbers";
+import { locationFromCity } from "@shared/locations";
 
 type SortOption = "price" | "year" | "km" | "none";
 type SortDirection = "asc" | "desc";
@@ -211,6 +213,7 @@ export default function Index() {
     [originalImportedData],
   );
   const [isLoading, setIsLoading] = React.useState(false);
+  const [loadingNow, setLoadingNow] = React.useState(() => Date.now());
   const [isDarkMode, setIsDarkMode] = React.useState(false);
   const abortControllerRef = React.useRef<AbortController | null>(null);
   const wsRef = React.useRef<WebSocket | null>(null);
@@ -352,6 +355,10 @@ export default function Index() {
     >
   >({});
 
+  const settingsHydrated = React.useRef(false);
+  const skipSettingsPersist = React.useRef(true);
+  const skipThemePersist = React.useRef(true);
+
   React.useEffect(() => {
     try {
       const s = localStorage.getItem(STORAGE_META_KEY);
@@ -390,6 +397,7 @@ export default function Index() {
             })()
           : ""),
     );
+    settingsHydrated.current = true;
   }, []);
 
   const persistMeta = () => {
@@ -419,13 +427,29 @@ export default function Index() {
   }, []);
 
   React.useEffect(() => {
+    if (skipThemePersist.current) {
+      skipThemePersist.current = false;
+      return;
+    }
     document.documentElement.classList.toggle("dark", isDarkMode);
     localStorage.setItem("mc:theme", isDarkMode ? "dark" : "light");
   }, [isDarkMode]);
 
   React.useEffect(() => {
+    if (!isLoading) return;
+    setLoadingNow(Date.now());
+    const timer = window.setInterval(() => setLoadingNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [isLoading]);
+
+  React.useEffect(() => {
+    if (skipSettingsPersist.current) {
+      skipSettingsPersist.current = false;
+      return;
+    }
+    if (!settingsHydrated.current) return;
     persistSettings();
-  }, [forbiddenWords, userTags, ignoreForbidden, selectedSites]);
+  }, [forbiddenWords, userTags, ignoreForbidden, selectedSites, zenrowsKey]);
 
   // Handle preference ranking changes
   const handlePreferenceRankingChange = (ranking: PreferenceRanking) => {
@@ -443,13 +467,14 @@ export default function Index() {
 
   // Calculate scores whenever car listings change
   React.useEffect(() => {
-    if (carListings.length > 0) {
-      const scored = scoreAndRankCars(carListings, preferenceRanking);
-      setScoredCars(scored);
-      if (scored.length > 0) {
-        setBestCarId(scored[0].id);
-      }
+    if (carListings.length === 0) {
+      setScoredCars([]);
+      setBestCarId(null);
+      return;
     }
+    const scored = scoreAndRankCars(carListings, preferenceRanking);
+    setScoredCars(scored);
+    setBestCarId(scored[0]?.id ?? null);
   }, [carListings, preferenceRanking]);
 
   const applyMetaToCar = (car: CarData): CarData => {
@@ -508,6 +533,7 @@ export default function Index() {
             ? (metaRef.current[car.id]?.likes || 0) > 0
             : (metaRef.current[car.id]?.dislikes || 0) > 0,
         )
+        .map((car) => applyMetaToCar(car))
         .sort((a, b) => {
           const aCount = metaRef.current[a.id]?.[activeTab === "liked" ? "likes" : "dislikes"] || 0;
           const bCount = metaRef.current[b.id]?.[activeTab === "liked" ? "likes" : "dislikes"] || 0;
@@ -553,6 +579,22 @@ export default function Index() {
     setListingsWithMeta((prev) => prev.filter((c) => c.id !== car.id));
   };
 
+  const unarchiveCar = (id: string) => {
+    const car = archivedRef.current[id] || getCarById(id);
+    if (archivedRef.current[id]) {
+      delete archivedRef.current[id];
+      persistArchived();
+      setArchiveVersion((v) => v + 1);
+    }
+    if (!car) return;
+    setListingsWithMeta((prev) => {
+      if (prev.some((item) => item.id === id)) {
+        return prev.map((item) => (item.id === id ? applyMetaToCar(item) : item));
+      }
+      return [...prev, applyMetaToCar(car)];
+    });
+  };
+
   const updateCarMeta = (
     id: string,
     updater: (m: {
@@ -571,7 +613,11 @@ export default function Index() {
     );
   };
 
+  const voteIsCleared = (m: { likes: number; dislikes: number }) =>
+    (m.likes || 0) === 0 && (m.dislikes || 0) === 0;
+
   const toggleLike = (id: string) => {
+    let restore = false;
     updateCarMeta(id, (m) => {
       if (m._last === "like") {
         m.likes = Math.max(0, m.likes - 1);
@@ -581,12 +627,13 @@ export default function Index() {
         if (m._last === "dislike") m.dislikes = Math.max(0, m.dislikes - 1);
         m._last = "like";
       }
+      restore = voteIsCleared(m);
     });
-    // move to archived and remove from active list
-    const car = getCarById(id);
-    archiveCar(car);
+    if (restore) unarchiveCar(id);
+    else archiveCar(getCarById(id));
   };
   const toggleDislike = (id: string) => {
+    let restore = false;
     updateCarMeta(id, (m) => {
       if (m._last === "dislike") {
         m.dislikes = Math.max(0, m.dislikes - 1);
@@ -596,9 +643,10 @@ export default function Index() {
         if (m._last === "like") m.likes = Math.max(0, m.likes - 1);
         m._last = "dislike";
       }
+      restore = voteIsCleared(m);
     });
-    const car = getCarById(id);
-    archiveCar(car);
+    if (restore) unarchiveCar(id);
+    else archiveCar(getCarById(id));
   };
 
   const addTagToCar = (id: string, tag: string) => {
@@ -703,15 +751,16 @@ export default function Index() {
   };
 
   // Helper to test forbidden words; prefer parsed array, but fall back to raw input parsing
+  const forbiddenTerms = (car: CarData): string[] => {
+    const captured = Array.isArray(car.palavrasProibidas)
+      ? car.palavrasProibidas
+      : [];
+    return captured.map((word) => String(word || "").trim()).filter((word) => word && word !== "[]");
+  };
+
   const hasForbidden = (car: CarData) => {
     if (!ignoreForbidden) return false;
 
-    // If car has palavrasProibidas captured from OLX details, check those first
-    if (car.palavrasProibidas && car.palavrasProibidas.length > 0) {
-      return true;
-    }
-
-    // Otherwise check in title and description
     const parseRaw = (s: string) =>
       (s || "")
         .split(/[\n,;]+/)
@@ -726,10 +775,15 @@ export default function Index() {
 
     const title = (car.nome || "").toLowerCase();
     const description = (car.descricao || "").toLowerCase();
+    const captured = forbiddenTerms(car).join(" ").toLowerCase();
 
     return effective.some((w) => {
       const wordLower = w.toLowerCase();
-      return title.includes(wordLower) || description.includes(wordLower);
+      return (
+        title.includes(wordLower) ||
+        description.includes(wordLower) ||
+        captured.includes(wordLower)
+      );
     });
   };
 
@@ -754,20 +808,16 @@ export default function Index() {
 
       switch (sortBy) {
         case "price":
-          aValue = extractNumericValue(a.valor);
-          bValue = extractNumericValue(b.valor);
+          aValue = parseLocaleInteger(a.valor) ?? 0;
+          bValue = parseLocaleInteger(b.valor) ?? 0;
           break;
         case "year":
-          aValue = a.ano
-            ? parseInt(a.ano.toString())
-            : extractNumericValue(a.nome);
-          bValue = b.ano
-            ? parseInt(b.ano.toString())
-            : extractNumericValue(b.nome);
+          aValue = extractYear(a.ano) || extractYear(a.nome) || 0;
+          bValue = extractYear(b.ano) || extractYear(b.nome) || 0;
           break;
         case "km":
-          aValue = extractNumericValue(a.km);
-          bValue = extractNumericValue(b.km);
+          aValue = parseLocaleInteger(a.km) ?? 0;
+          bValue = parseLocaleInteger(b.km) ?? 0;
           break;
         default:
           return 0;
@@ -795,45 +845,30 @@ export default function Index() {
       if (
         filters.cidade &&
         filters.cidade.trim() &&
-        filters.cidade !== "belo-horizonte"
+        !isBeloHorizonteRegion(filters.cidade)
       ) {
-        const cityMatch = car.localizacao
-          .toLowerCase()
-          .includes(filters.cidade.toLowerCase());
-        if (!cityMatch) return false;
+        if (!placeIncludes(car.localizacao, filters.cidade)) return false;
       }
 
       // Filter by year - extract year from multiple sources
-      let carYear = 0;
-
-      // First try the ano field
-      if (car.ano) {
-        carYear = parseInt(car.ano.toString());
-      }
-
-      // If no year in ano field, try extracting from the car name
-      if (!carYear || carYear === 0) {
-        const yearMatch = car.nome.match(/\b(19|20)\d{2}\b/);
-        if (yearMatch) {
-          carYear = parseInt(yearMatch[0]);
-        }
-      }
+      const carYear = extractYear(car.ano) || extractYear(car.nome) || 0;
 
       // Apply year filtering if we have valid years and filters
       if (carYear > 0) {
-        const minYear = parseInt(filters.anoMin) || 0;
-        const maxYear = parseInt(filters.anoMax) || 9999;
+        const minYear = parseLocaleInteger(filters.anoMin) ?? 0;
+        const maxYear = parseLocaleInteger(filters.anoMax) ?? 9999;
 
         if (carYear < minYear || carYear > maxYear) return false;
       }
 
       // Filter by price - always apply if prices are set
       if (filters.precoMin || filters.precoMax) {
-        const priceNumbers = (car.valor || "").toString().replace(/[^\d]/g, "");
-        if (priceNumbers) {
-          const carPrice = parseInt(priceNumbers);
-          const minPrice = parseInt(filters.precoMin) || 0;
-          const maxPrice = parseInt(filters.precoMax) || Infinity;
+        const carPrice = parseLocaleInteger(car.valor);
+        if (carPrice !== null) {
+          const minPrice = parseLocaleInteger(filters.precoMin) ?? 0;
+          const maxPrice = filters.precoMax?.toString().trim()
+            ? parseLocaleInteger(filters.precoMax) ?? Infinity
+            : Infinity;
           if (carPrice < minPrice || carPrice > maxPrice) return false;
         }
       }
@@ -844,14 +879,13 @@ export default function Index() {
       const kmMaxSpecified =
         filters.kmMax && filters.kmMax.toString().trim() !== "";
       if (kmMinSpecified || kmMaxSpecified) {
-        const kmNumbers = (car.km || "").toString().replace(/[^\d]/g, "");
-        if (kmNumbers) {
-          const carKm = parseInt(kmNumbers);
+        const carKm = parseLocaleInteger(car.km);
+        if (carKm !== null) {
           const minKm = kmMinSpecified
-            ? parseInt(filters.kmMin as any) || 0
+            ? parseLocaleInteger(filters.kmMin) ?? 0
             : 0;
           const maxKm = kmMaxSpecified
-            ? parseInt(filters.kmMax as any) || Infinity
+            ? parseLocaleInteger(filters.kmMax) ?? Infinity
             : Infinity;
           if (carKm < minKm || carKm > maxKm) return false;
         }
@@ -865,9 +899,7 @@ export default function Index() {
         if (!brandMatch) return false;
       }
 
-      // Filter by model (requires brand to be selected)
       if (filters.modelo && filters.modelo.trim()) {
-        if (!filters.marca || !filters.marca.trim()) return false;
         const modelMatch = car.nome
           .toLowerCase()
           .includes(filters.modelo.toLowerCase());
@@ -997,7 +1029,7 @@ export default function Index() {
       `💰 Preço: R$ ${filters.precoMin || "0"} - R$ ${filters.precoMax || "Sem limite"}`,
       `📅 Ano: ${filters.anoMin || "Qualquer"} - ${filters.anoMax || "Qualquer"}`,
       `🛣️ KM: ${filters.kmMin || "0"} - ${filters.kmMax || "Sem limite"}`,
-      `🌐 Portais: ${(selectedSites || []).join(", ") || "Nenhum selecionado"}`,
+      `🌐 Portais: ${(selectedSites || []).join(", ") || "Todos"}`,
       "⏳ Aguardando resposta do servidor..."
     ]);
 
@@ -1059,7 +1091,12 @@ export default function Index() {
             setStreamLogs((s) => [...s, payload]);
             if (payload.includes("[ERRO]")) processError = payload;
           } else if (event === "item") {
-            const car = JSON.parse(payload);
+            let car: any;
+            try {
+              car = JSON.parse(payload);
+            } catch {
+              return;
+            }
             const mapped: CarData = {
               id: `scraped-live-${Date.now()}-${Math.random().toString(36).slice(2)}`,
               nome: car["Nome do Carro"] || car.nome || "",
@@ -1452,7 +1489,7 @@ export default function Index() {
 
     // Validate Unidas and Localiza require minimum price of 50000
     if (selectedPortals.includes("Unidas") || selectedPortals.includes("Localiza")) {
-      const minPrice = parseInt(filters.precoMin || "0");
+      const minPrice = parseLocaleInteger(filters.precoMin) ?? 0;
       if (minPrice < 50000) {
         return {
           valid: false,
@@ -1595,7 +1632,7 @@ export default function Index() {
                     onChange={(e) =>
                       setFilters((prev) => ({
                         ...prev,
-                        cidade: e.target.value,
+                        ...locationFromCity(e.target.value),
                       }))
                     }
                   />
@@ -1644,8 +1681,8 @@ export default function Index() {
                       }
                     />
                     {(selectedSites.includes("Localiza") || selectedSites.includes("Unidas")) && (
-                      <div className={`text-xs rounded p-2 ${parseInt(filters.precoMin || "0") >= 50000 ? "bg-green-50 text-green-700 border border-green-200" : "bg-yellow-50 text-yellow-700 border border-yellow-200"}`}>
-                        {parseInt(filters.precoMin || "0") >= 50000 ? (
+                      <div className={`text-xs rounded p-2 ${(parseLocaleInteger(filters.precoMin) ?? 0) >= 50000 ? "bg-green-50 text-green-700 border border-green-200" : "bg-yellow-50 text-yellow-700 border border-yellow-200"}`}>
+                        {(parseLocaleInteger(filters.precoMin) ?? 0) >= 50000 ? (
                           <>✅ Preço mínimo válido para Localiza/Unidas</>
                         ) : (
                           <>⚠️ Mínimo R$ 50.000 necessário para Localiza/Unidas</>
@@ -2342,7 +2379,7 @@ export default function Index() {
                       onChange={(e) =>
                         setFilters((prev) => ({
                           ...prev,
-                          cidade: e.target.value,
+                          ...locationFromCity(e.target.value),
                         }))
                       }
                     />
@@ -2385,8 +2422,8 @@ export default function Index() {
                         }
                       />
                       {(selectedSites.includes("Localiza") || selectedSites.includes("Unidas")) && (
-                        <div className={`text-xs rounded p-2 ${parseInt(filters.precoMin || "0") >= 50000 ? "bg-green-50 text-green-700 border border-green-200" : "bg-yellow-50 text-yellow-700 border border-yellow-200"}`}>
-                          {parseInt(filters.precoMin || "0") >= 50000 ? (
+                        <div className={`text-xs rounded p-2 ${(parseLocaleInteger(filters.precoMin) ?? 0) >= 50000 ? "bg-green-50 text-green-700 border border-green-200" : "bg-yellow-50 text-yellow-700 border border-yellow-200"}`}>
+                          {(parseLocaleInteger(filters.precoMin) ?? 0) >= 50000 ? (
                             <>✅ Preço mínimo válido para Localiza/Unidas</>
                           ) : (
                             <>⚠️ Mínimo R$ 50.000 necessário para Localiza/Unidas</>
@@ -3067,7 +3104,7 @@ export default function Index() {
 
                   {loadingStats.startTime && (
                     <p className="text-center text-sm text-gray-500 mb-6">
-                      ⏱️ Tempo decorrido: {Math.floor((Date.now() - loadingStats.startTime) / 1000)}s
+                      ⏱️ Tempo decorrido: {Math.floor((loadingNow - loadingStats.startTime) / 1000)}s
                     </p>
                   )}
 
@@ -3315,7 +3352,7 @@ export default function Index() {
                         </div>
                       </div>
 
-                      {car.palavrasProibidas &&
+                      {Array.isArray(car.palavrasProibidas) &&
                         car.palavrasProibidas.length > 0 && (
                           <div className="mb-3 p-2 bg-red-50 rounded border border-red-200">
                             <div className="text-xs font-semibold text-red-800 mb-1">

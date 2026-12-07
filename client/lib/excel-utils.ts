@@ -41,7 +41,11 @@ export interface CarData {
   ignored?: boolean;
 }
 
-export const exportToCSV = (cars: CarData[]) => {
+function csvCell(value: unknown): string {
+  return `"${String(value ?? "").replace(/"/g, '""')}"`;
+}
+
+export function carsToCsv(cars: CarData[]): string {
   const headers = [
     "Nome do Carro",
     "Valor",
@@ -65,33 +69,180 @@ export const exportToCSV = (cars: CarData[]) => {
     "Tags",
   ];
 
-  const csvContent = [
-    headers.join(","),
+  return [
+    headers.map(csvCell).join(","),
     ...cars.map((car) =>
       [
-        `"${car.nome}"`,
-        `"${car.valor}"`,
-        `"${car.km}"`,
-        `"${car.localizacao}"`,
-        `"${car.portal}"`,
-        `"${car.ano || ""}"`,
-        `"${car.potenciaMotor || ""}"`,
-        `"${car.portas || ""}"`,
-        `"${car.direcao || ""}"`,
-        `"${car.cambio || ""}"`,
-        `"${car.tipoDirecao || ""}"`,
-        `"${car.combustivel || ""}"`,
-        `"${car.link}"`,
-        `"${car.imagem}"`,
-        `"${car.info || ""}"`,
-        `"${car.descricao || ""}"`,
-        `"${(car.palavrasProibidas || []).join(";")}"`,
-        `"${car.likes || 0}"`,
-        `"${car.dislikes || 0}"`,
-        `"${(car.tags || []).join(";")}"`,
-      ].join(","),
+        car.nome,
+        car.valor,
+        car.km,
+        car.localizacao,
+        car.portal,
+        car.ano || "",
+        car.potenciaMotor || "",
+        car.portas || "",
+        car.direcao || "",
+        car.cambio || "",
+        car.tipoDirecao || "",
+        car.combustivel || "",
+        car.link,
+        car.imagem,
+        car.info || "",
+        car.descricao || "",
+        (car.palavrasProibidas || []).join(";"),
+        car.likes || 0,
+        car.dislikes || 0,
+        (car.tags || []).join(";"),
+      ]
+        .map(csvCell)
+        .join(","),
     ),
   ].join("\n");
+}
+
+/** Parse CSV text, including quoted commas and escaped quotes. */
+export function parseCsvText(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let inQuotes = false;
+  const src = text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (src[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      row.push(cell.trim());
+      cell = "";
+    } else if (ch === "\n") {
+      row.push(cell.trim());
+      cell = "";
+      if (row.some((value) => value.length > 0)) rows.push(row);
+      row = [];
+    } else {
+      cell += ch;
+    }
+  }
+
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell.trim());
+    if (row.some((value) => value.length > 0)) rows.push(row);
+  }
+  return rows;
+}
+
+function parseStringList(value: string | undefined): string[] {
+  const trimmed = (value || "").trim();
+  if (!trimmed || trimmed === "[]") return [];
+  return trimmed
+    .split(/[;,]/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+export function rowsToCars(jsonData: any[][]): CarData[] {
+  if (jsonData.length < 2) {
+    throw new Error("Arquivo deve conter pelo menos uma linha de dados");
+  }
+
+  const headers = jsonData[0].map((h: string) =>
+    (h || "").toString().replace(/^\uFEFF/, "").trim().toLowerCase(),
+  );
+  const normalizedHeaders = headers.map((header) =>
+    header
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim(),
+  );
+  const cars: CarData[] = [];
+
+  for (let i = 1; i < jsonData.length; i++) {
+    const row = jsonData[i];
+    if (!row || row.every((cell: any) => !cell)) continue;
+
+    const values = row.map((value: any) =>
+      value === null || value === undefined ? "" : value.toString().trim(),
+    );
+    const getValue = (...aliases: string[]) => {
+      const index = normalizedHeaders.findIndex((header) =>
+        aliases.includes(header),
+      );
+      return index >= 0 ? values[index] || undefined : undefined;
+    };
+    const imagens = normalizedHeaders
+      .map((header, index) => ({
+        header,
+        index,
+        order: Number(header.match(/\d+/)?.[0]) || index,
+      }))
+      .filter(({ header }) => /\b(foto|imagem|photo|image)s?\b/.test(header))
+      .sort((a, b) => a.order - b.order)
+      .flatMap(({ index }) =>
+        values[index]?.match(/https?:\/\/[^\s,;]+/gi) || [],
+      )
+      .map((url) => url.replace(/[.)]+$/, ""))
+      .filter((url, index, list) => list.indexOf(url) === index)
+      .slice(0, 5);
+
+    const likes = parseInt(getValue("likes", "curtidas") || "0", 10);
+    const dislikes = parseInt(getValue("dislikes", "descurtidas") || "0", 10);
+    const car: CarData = {
+      id: `imported-${i}-${Date.now()}`,
+      nome: getValue("nome do carro", "nome", "titulo", "title", "veiculo", "anuncio") || `Carro ${i}`,
+      valor: getValue("valor", "preco", "price") || "N/A",
+      km: getValue("km", "quilometragem", "mileage", "odometro") || "N/A",
+      localizacao: getValue("localizacao", "local", "location", "cidade", "cidade uf") || "N/A",
+      portal: getValue("portal", "fonte", "source") || "OLX",
+      link: getValue("item page link", "item_page_link", "link", "url", "url do anuncio", "link do anuncio") || "#",
+      imagem: imagens[0] || getValue("imagem", "image", "foto", "photo", "url da imagem", "url imagem") || "https://images.unsplash.com/photo-1552519507-da3b142c6e3d?w=400&h=300&fit=crop",
+      imagens: imagens.length > 0 ? imagens : undefined,
+      ano: getValue("ano", "year", "ano modelo"),
+      info: getValue("info", "informacoes", "detalhes"),
+      potenciaMotor: getValue("potencia do motor", "potenciamotor", "motor power", "potencia", "data8", "data 8"),
+      tipoDirecao: getValue("tipo de direcao", "tipodirecao", "steering type"),
+      cambio: getValue("cambio", "transmission", "transmissao"),
+      descricao: getValue("descricao", "description"),
+      combustivel: getValue("combustivel", "fuel"),
+      portas: getValue("portas", "doors"),
+      transmissao: getValue("transmissao", "transmission"),
+      cor: getValue("cor", "color", "data3", "data 3"),
+      motor: getValue("motor", "motorizacao", "engine"),
+      direcao: getValue("direcao", "steering"),
+      tracao: getValue("tracao", "traction"),
+      situacao: getValue("situacao", "condicao", "condition"),
+      versao: getValue("versao", "version"),
+      tipo_veiculo: getValue("tipo de veiculo", "tipo veiculo", "vehicle type"),
+      carroceria: getValue("carroceria", "body type", "data14", "data 14"),
+      palavrasProibidas: parseStringList(getValue("palavras proibidas", "forbidden words")),
+      likes: Number.isNaN(likes) ? 0 : likes,
+      dislikes: Number.isNaN(dislikes) ? 0 : dislikes,
+      tags: parseStringList(getValue("tags")),
+      ignored: false,
+    };
+
+    cars.push(car);
+  }
+
+  return cars;
+}
+
+export const exportToCSV = (cars: CarData[]) => {
+  const csvContent = carsToCsv(cars);
 
   // Create and download CSV file
   const blob = new Blob(["\uFEFF" + csvContent], {
@@ -224,23 +375,13 @@ export const parseExcelFile = (file: File): Promise<CarData[]> => {
         let jsonData: any[][] = [];
 
         if (file.name.toLowerCase().endsWith(".csv")) {
-          // Handle CSV files
-          const text = data as string;
-          const lines = text.split("\n");
-
-          if (lines.length < 2) {
+          jsonData = parseCsvText(data as string);
+          if (jsonData.length < 2) {
             reject(
               new Error("Arquivo deve conter pelo menos uma linha de dados"),
             );
             return;
           }
-
-          // Parse CSV manually
-          jsonData = lines
-            .map((line) =>
-              line.split(",").map((cell) => cell.replace(/"/g, "").trim()),
-            )
-            .filter((row) => row.some((cell) => cell.length > 0));
         } else {
           // Handle Excel files (.xlsx, .xls)
           workbook = XLSX.read(data, { type: "array" });
@@ -258,83 +399,7 @@ export const parseExcelFile = (file: File): Promise<CarData[]> => {
           return;
         }
 
-        const headers = jsonData[0].map((h: string) =>
-          (h || "").toString().trim().toLowerCase(),
-        );
-        const normalizedHeaders = headers.map((header) =>
-          header
-            .normalize("NFD")
-            .replace(/[\u0300-\u036f]/g, "")
-            .replace(/[^a-z0-9]+/g, " ")
-            .trim(),
-        );
-        const cars: CarData[] = [];
-
-        for (let i = 1; i < jsonData.length; i++) {
-          const row = jsonData[i];
-          if (!row || row.every((cell: any) => !cell)) continue;
-
-          const values = row.map((value: any) =>
-            value === null || value === undefined ? "" : value.toString().trim(),
-          );
-          const getValue = (...aliases: string[]) => {
-            const index = normalizedHeaders.findIndex((header) =>
-              aliases.includes(header),
-            );
-            return index >= 0 ? values[index] || undefined : undefined;
-          };
-          const imagens = normalizedHeaders
-            .map((header, index) => ({
-              header,
-              index,
-              order: Number(header.match(/\d+/)?.[0]) || index,
-            }))
-            .filter(({ header }) => /\b(foto|imagem|photo|image)s?\b/.test(header))
-            .sort((a, b) => a.order - b.order)
-            .flatMap(({ index }) =>
-              values[index]?.match(/https?:\/\/[^\s,;]+/gi) || [],
-            )
-            .map((url) => url.replace(/[.)]+$/, ""))
-            .filter((url, index, list) => list.indexOf(url) === index)
-            .slice(0, 5);
-
-          const car: CarData = {
-            id: `imported-${i}-${Date.now()}`,
-            nome: getValue("nome do carro", "nome", "titulo", "title", "veiculo", "anuncio") || `Carro ${i}`,
-            valor: getValue("valor", "preco", "price") || "N/A",
-            km: getValue("km", "quilometragem", "mileage", "odometro", "data") || "N/A",
-            localizacao: getValue("localizacao", "local", "location", "cidade", "cidade uf") || "N/A",
-            portal: getValue("portal", "fonte", "source") || "OLX",
-            link: getValue("item page link", "item_page_link", "link", "url", "url do anuncio", "link do anuncio") || "#",
-            imagem: imagens[0] || getValue("imagem", "image", "foto", "photo", "url da imagem", "url imagem") || "https://images.unsplash.com/photo-1552519507-da3b142c6e3d?w=400&h=300&fit=crop",
-            imagens: imagens.length > 0 ? imagens : undefined,
-            ano: getValue("ano", "year", "ano modelo"),
-            info: getValue("info", "informacoes", "detalhes"),
-            potenciaMotor: getValue("potencia do motor", "potenciamotor", "motor power", "potencia", "data8", "data 8"),
-            tipoDirecao: getValue("tipo de direcao", "tipodirecao", "steering type"),
-            cambio: getValue("cambio", "transmission", "transmissao"),
-            descricao: getValue("descricao", "description"),
-            combustivel: getValue("combustivel", "fuel"),
-            portas: getValue("portas", "doors"),
-            transmissao: getValue("transmissao", "transmission"),
-            cor: getValue("cor", "color", "data3", "data 3"),
-            motor: getValue("motor", "motorizacao", "engine"),
-            direcao: getValue("direcao", "steering"),
-            tracao: getValue("tracao", "traction"),
-            situacao: getValue("situacao", "condicao", "condition"),
-            versao: getValue("versao", "version"),
-            tipo_veiculo: getValue("tipo de veiculo", "tipo veiculo", "vehicle type"),
-            carroceria: getValue("carroceria", "body type", "data14", "data 14"),
-            likes: 0,
-            dislikes: 0,
-            tags: [],
-            ignored: false,
-          };
-
-          cars.push(car);
-        }
-
-        resolve(cars);
+        resolve(rowsToCars(jsonData));
       } catch (error) {
         reject(
           new Error("Erro ao processar arquivo: " + (error as Error).message),
