@@ -14,6 +14,7 @@
     "dev": "vite --host",
     "build": "npm run build:client && npm run build:server",
     "build:client": "vite build",
+    "build:pages": "npm run build:client && node scripts/prepare-pages.mjs",
     "build:client:tunnel": "VITE_API_BASE_URL=$npm_config_tunnel_url vite build",
     "build:server": "vite build --config vite.config.server.ts",
     "start": "node dist/server/node-build.mjs",
