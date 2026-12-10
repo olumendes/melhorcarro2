@@ -92,18 +92,22 @@ export function webmotorsSearchUrl(filters, page = 1) {
   return `${path}/de.${anoMin}?${params.toString()}`;
 }
 
-export function listingsFromWebmotorsHtml(html, cidade) {
+function readNextData(html) {
   const start = String(html || "").indexOf('<script id="__NEXT_DATA__"');
-  if (start < 0) return [];
+  if (start < 0) return null;
   const open = html.indexOf(">", start);
   const end = html.indexOf("</script>", open);
-  if (open < 0 || end < 0) return [];
-  let payload;
+  if (open < 0 || end < 0) return null;
   try {
-    payload = JSON.parse(html.slice(open + 1, end));
+    return JSON.parse(html.slice(open + 1, end));
   } catch {
-    return [];
+    return null;
   }
+}
+
+export function listingsFromWebmotorsHtml(html, cidade) {
+  const payload = readNextData(html);
+  if (!payload) return [];
   const items = payload?.props?.pageProps?.catalogProps?.items || [];
   const location = String(cidade || "")
     .replace(/-/g, " ")
@@ -130,6 +134,35 @@ export function listingsFromWebmotorsHtml(html, cidade) {
     });
   }
   return cars;
+}
+
+export function webmotorsPageFromHtml(html, cidade) {
+  const payload = readNextData(html);
+  const pageProps = payload?.props?.pageProps;
+  if (!pageProps?.catalogProps) return { parsed: false, cars: [], catalogAt: "", total: 0 };
+  return {
+    parsed: true,
+    cars: listingsFromWebmotorsHtml(html, cidade),
+    catalogAt: typeof pageProps.date === "string" ? pageProps.date : "",
+    total: looseInt(pageProps.count),
+  };
+}
+
+export function searchOutcome({ webmotors, snapshot }) {
+  if (webmotors?.ok) {
+    return {
+      cars: webmotors.cars || [],
+      live: true,
+      source: "webmotors",
+      catalogAt: webmotors.catalogAt || "",
+      totalOnSource: webmotors.total || (webmotors.cars || []).length,
+    };
+  }
+  const saved = Array.isArray(snapshot) ? snapshot : [];
+  if (saved.length) {
+    return { cars: saved, live: false, source: "snapshot", catalogAt: "", totalOnSource: saved.length };
+  }
+  return { cars: [], live: false, source: "empty", catalogAt: "", totalOnSource: 0 };
 }
 
 export function carMatches(car, filters) {
@@ -163,34 +196,39 @@ function wantsWebmotors(filters) {
 }
 
 async function fetchWebmotors(filters) {
-  const pages = [1, 2];
-  const cars = [];
-  const logs = [];
-  for (const page of pages) {
-    const url = webmotorsSearchUrl(filters, page);
-    logs.push(`Webmotors: lendo a página ${page}.`);
-    const response = await fetch(url, {
-      headers: {
-        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
-        "Accept-Language": "pt-BR,pt;q=0.9",
-      },
-    });
-    if (!response.ok) {
-      logs.push(`Webmotors respondeu ${response.status} na página ${page}.`);
-      break;
-    }
-    const found = listingsFromWebmotorsHtml(await response.text(), filters.cidade || "Belo Horizonte");
-    if (!found.length) break;
-    cars.push(...found);
+  const url = webmotorsSearchUrl(filters, 1);
+  const logs = ["Webmotors: consultando o catálogo agora."];
+  const response = await fetch(url, {
+    cache: "no-store",
+    headers: {
+      "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
+      "Accept-Language": "pt-BR,pt;q=0.9",
+      "Cache-Control": "no-cache",
+    },
+  });
+  if (!response.ok) {
+    logs.push(`Webmotors respondeu ${response.status}.`);
+    return { ok: false, cars: [], logs, catalogAt: "", total: 0 };
+  }
+  const page = webmotorsPageFromHtml(await response.text(), filters.cidade || "Belo Horizonte");
+  if (!page.parsed) {
+    logs.push("Webmotors não devolveu o catálogo da página.");
+    return { ok: false, cars: [], logs, catalogAt: "", total: 0 };
   }
   const unique = [];
   const seen = new Set();
-  for (const car of cars) {
+  for (const car of page.cars) {
     if (seen.has(car.Link) || !carMatches(car, filters)) continue;
     seen.add(car.Link);
     unique.push(car);
   }
-  return { cars: unique, logs };
+  const total = page.total || unique.length;
+  logs.push(
+    page.catalogAt
+      ? `Webmotors gerou este catálogo em ${page.catalogAt}. ${total} anúncios no filtro, ${unique.length} na primeira página.`
+      : `Webmotors: ${unique.length} anúncios na primeira página.`,
+  );
+  return { ok: true, cars: unique, logs, catalogAt: page.catalogAt, total };
 }
 
 async function loadSnapshot(request) {
@@ -210,10 +248,25 @@ function sseResponse(events) {
   return new Response(body, {
     headers: {
       "content-type": "text/event-stream; charset=utf-8",
-      "cache-control": "no-cache",
+      "cache-control": "no-store",
       "access-control-allow-origin": "*",
     },
   });
+}
+
+function searchReport(outcome, logs) {
+  return {
+    success: true,
+    data: outcome.cars,
+    cars: outcome.cars,
+    count: outcome.cars.length,
+    message: logs.join(" "),
+    live: outcome.live,
+    source: outcome.source,
+    scrapedAt: new Date().toISOString(),
+    catalogAt: outcome.catalogAt,
+    totalOnSource: outcome.totalOnSource,
+  };
 }
 
 async function handleScraping(request) {
@@ -236,40 +289,43 @@ async function handleScraping(request) {
     logs.push(`Sem navegador neste host: ${BLOCKED_PORTALS.join(", ")}.`);
   }
 
-  let cars = [];
+  let webmotors = null;
   if (wantsWebmotors(filters)) {
     try {
-      const result = await fetchWebmotors(filters);
-      cars = result.cars;
-      logs.push(...result.logs, `Webmotors: ${cars.length} anúncios após os filtros.`);
+      webmotors = await fetchWebmotors(filters);
+      logs.push(...webmotors.logs);
     } catch (error) {
       logs.push(`Webmotors falhou: ${error instanceof Error ? error.message : "erro de rede"}.`);
+      webmotors = { ok: false, cars: [], catalogAt: "", total: 0 };
     }
   }
-  if (!cars.length) {
-    const snapshot = (await loadSnapshot(request)).filter((car) => carMatches(car, filters));
+  let snapshot = [];
+  if (!webmotors?.ok) {
+    snapshot = (await loadSnapshot(request)).filter((car) => carMatches(car, filters));
     if (snapshot.length) {
-      cars = snapshot;
-      logs.push(`Usando a cópia local de ${snapshot.length} anúncios salvos no projeto.`);
+      logs.push(`A busca ao vivo não respondeu. Mostrando a cópia salva de ${snapshot.length} anúncios. Isso não é uma busca ao vivo.`);
     }
   }
+  const report = searchReport(searchOutcome({ webmotors, snapshot }), logs);
 
   if (!stream) {
-    return Response.json(
-      {
-        success: true,
-        data: cars,
-        count: cars.length,
-        message: logs.join(" "),
-        live: wantsWebmotors(filters),
-      },
-      { headers: { "access-control-allow-origin": "*" } },
-    );
+    return Response.json(report, { headers: { "cache-control": "no-store", "access-control-allow-origin": "*" } });
   }
 
   const events = logs.map((line) => ({ event: "log", data: line }));
-  for (const car of cars) events.push({ event: "item", data: car });
-  events.push({ event: "done", data: cars });
+  events.push({
+    event: "meta",
+    data: {
+      live: report.live,
+      source: report.source,
+      scrapedAt: report.scrapedAt,
+      catalogAt: report.catalogAt,
+      totalOnSource: report.totalOnSource,
+      count: report.count,
+    },
+  });
+  for (const car of report.cars) events.push({ event: "item", data: car });
+  events.push({ event: "done", data: report });
   events.push({ event: "process_exit", data: { code: 0 } });
   return sseResponse(events);
 }

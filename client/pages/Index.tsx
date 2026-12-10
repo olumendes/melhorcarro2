@@ -196,6 +196,16 @@ const TRACAO_OPTIONS = ["", "Dianteira", "4x2", "4x4", "Integral", "Traseira"];
 const VEICULO_OPTIONS = ["", "Carro", "Moto", "Caminhão"];
 const SITUACAO_OPTIONS = ["", "Zero km", "Seminovo", "Usado"];
 
+function formatCollectedAt(value: string) {
+  const date = new Date(value);
+  if (!value || Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat("pt-BR", {
+    dateStyle: "short",
+    timeStyle: "medium",
+    timeZone: "America/Sao_Paulo",
+  }).format(date);
+}
+
 export default function Index() {
   const [carListings, setCarListings] = React.useState<CarData[]>([]);
   const [originalImportedData, setOriginalImportedData] = React.useState<
@@ -213,6 +223,13 @@ export default function Index() {
     [originalImportedData],
   );
   const [isLoading, setIsLoading] = React.useState(false);
+  const [searchReport, setSearchReport] = React.useState<{
+    live: boolean;
+    source: "webmotors" | "snapshot" | "imported" | "empty";
+    scrapedAt: string;
+    catalogAt: string;
+    totalOnSource: number;
+  } | null>(null);
   const [loadingNow, setLoadingNow] = React.useState(() => Date.now());
   const [isDarkMode, setIsDarkMode] = React.useState(false);
   const abortControllerRef = React.useRef<AbortController | null>(null);
@@ -1035,6 +1052,13 @@ export default function Index() {
 
     // If we have imported data, filter it instead of scraping new data
     if (originalImportedData.length > 0) {
+      setSearchReport({
+        live: false,
+        source: "imported",
+        scrapedAt: "",
+        catalogAt: "",
+        totalOnSource: originalImportedData.length,
+      });
       setStreamLogs((s) => [
         ...s,
         `📂 Filtrando ${originalImportedData.length} carros importados...`,
@@ -1060,6 +1084,7 @@ export default function Index() {
     setImportError(null);
     setListingsWithMeta([]);
     setStreamLogs([]);
+    setSearchReport(null);
     setSessionId(null);
 
     if (!preferWorker) {
@@ -1130,8 +1155,19 @@ export default function Index() {
           } else if (event === "error") {
             processError = payload;
             setStreamLogs((s) => [...s, `❌ ${payload}`]);
-          } else if (event === "done") {
-            completedItems = JSON.parse(payload);
+          } else if (event === "meta" || event === "done") {
+            const parsed = JSON.parse(payload);
+            const cars = Array.isArray(parsed) ? parsed : parsed.cars || parsed.data || [];
+            if (event === "done") completedItems = cars;
+            if (!Array.isArray(parsed)) {
+              setSearchReport({
+                live: Boolean(parsed.live),
+                source: parsed.source === "webmotors" || parsed.source === "snapshot" || parsed.source === "imported" ? parsed.source : parsed.live ? "webmotors" : "empty",
+                scrapedAt: parsed.scrapedAt || "",
+                catalogAt: parsed.catalogAt || "",
+                totalOnSource: Number(parsed.totalOnSource) || cars.length,
+              });
+            }
           } else if (event === "process_exit" && completedItems === null) {
             processError ||= `O processo terminou sem resultados: ${payload}`;
           }
@@ -1345,7 +1381,14 @@ export default function Index() {
         if (!res.ok) throw new Error(await res.text());
         setStreamLogs((s) => [...s, "✅ Resposta recebida do servidor"]);
         const data = await res.json();
-        const items = (data?.data || []) as any[];
+        const items = (data?.data || data?.cars || []) as any[];
+        setSearchReport({
+          live: Boolean(data?.live),
+          source: data?.source === "webmotors" || data?.source === "snapshot" ? data.source : data?.live ? "webmotors" : "empty",
+          scrapedAt: data?.scrapedAt || "",
+          catalogAt: data?.catalogAt || "",
+          totalOnSource: Number(data?.totalOnSource) || items.length,
+        });
         setStreamLogs((s) => [...s, `📦 Processando ${items.length} carros...`]);
         const timestamp = Date.now();
         const mappedArr: CarData[] = items.map((car: any, idx: number) => ({
@@ -3078,6 +3121,22 @@ export default function Index() {
                 </Button>
               </div>
             </div>
+            {searchReport && (
+              <p
+                data-testid="search-source"
+                className={
+                  searchReport.live
+                    ? "mb-4 text-xs text-slate-500"
+                    : "mb-4 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900"
+                }
+              >
+                {searchReport.live
+                  ? `Ao vivo na Webmotors · coletado ${formatCollectedAt(searchReport.scrapedAt)}${searchReport.totalOnSource ? ` · ${searchReport.totalOnSource} anúncios nesse filtro agora` : ""}`
+                  : searchReport.source === "imported"
+                    ? "Planilha importada neste navegador. Esta lista não veio de uma busca ao vivo."
+                    : `Cópia salva do projeto, não é uma busca ao vivo${searchReport.scrapedAt ? ` · lida em ${formatCollectedAt(searchReport.scrapedAt)}` : ""}.`}
+              </p>
+            )}
 
             {/* Loading State with Tips */}
             {isLoading && displayedListings.length === 0 && (

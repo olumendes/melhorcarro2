@@ -5,6 +5,8 @@ import {
   formatBrl,
   listingsFromWebmotorsHtml,
   looseInt,
+  searchOutcome,
+  webmotorsPageFromHtml,
   webmotorsSearchUrl,
   yearFromWebmotorsUrl,
 } from "./index.js";
@@ -54,6 +56,38 @@ describe("hosted Webmotors extraction", () => {
     const cars = listingsFromWebmotorsHtml(html, "belo-horizonte");
     const kept = cars.filter((car) => carMatches(car, { anoMin: "2014", precoMax: "200000" }));
     expect(kept.map((car) => car["Nome do Carro"])).toEqual(["FORD BRONCO SPORT"]);
+  });
+
+  it("keeps the Webmotors catalog time and does not call a saved copy live", () => {
+    const stamped = html.replace(
+      '<script id="__NEXT_DATA__" type="application/json">',
+      '<script id="__NEXT_DATA__" type="application/json">',
+    );
+    const page = webmotorsPageFromHtml(
+      `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+        props: {
+          pageProps: {
+            date: "2026-12-10T20:40:00.000Z",
+            count: 1002,
+            catalogProps: JSON.parse(html.slice(html.indexOf("{"), html.lastIndexOf("}") + 1)).props.pageProps.catalogProps,
+          },
+        },
+      })}</script>`,
+      "sao-paulo",
+    );
+    expect(page.parsed).toBe(true);
+    expect(page.catalogAt).toBe("2026-12-10T20:40:00.000Z");
+    expect(page.total).toBe(1002);
+    expect(page.cars).toHaveLength(2);
+    expect(stamped).toContain("__NEXT_DATA__");
+    const live = searchOutcome({ webmotors: { ok: true, cars: page.cars, catalogAt: page.catalogAt, total: page.total }, snapshot: [{ nome: "antigo" }] });
+    expect(live).toMatchObject({ live: true, source: "webmotors", catalogAt: "2026-12-10T20:40:00.000Z", totalOnSource: 1002 });
+    const fallback = searchOutcome({ webmotors: { ok: false, cars: [] }, snapshot: [{ nome: "antigo" }] });
+    expect(fallback).toMatchObject({ live: false, source: "snapshot" });
+    expect(fallback.cars).toEqual([{ nome: "antigo" }]);
+    const empty = searchOutcome({ webmotors: { ok: true, cars: [], catalogAt: page.catalogAt, total: 0 }, snapshot: [{ nome: "antigo" }] });
+    expect(empty).toMatchObject({ live: true, source: "webmotors" });
+    expect(empty.cars).toEqual([]);
   });
 
   it("parses Brazilian prices", () => {
