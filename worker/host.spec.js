@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   carMatches,
+  combineSources,
   doorsFromWebmotorsUrl,
   formatBrl,
   listingsFromWebmotorsHtml,
   looseInt,
+  mercadoLivreCars,
   searchOutcome,
+  unidasCarsFromPayload,
+  unidasLocation,
   webmotorsPageFromHtml,
   webmotorsSearchUrl,
   yearFromWebmotorsUrl,
@@ -88,6 +92,55 @@ describe("hosted Webmotors extraction", () => {
     const empty = searchOutcome({ webmotors: { ok: true, cars: [], catalogAt: page.catalogAt, total: 0 }, snapshot: [{ nome: "antigo" }] });
     expect(empty).toMatchObject({ live: true, source: "webmotors" });
     expect(empty.cars).toEqual([]);
+  });
+
+  it("maps a Unidas payload and keeps a blocked source out of the live list", () => {
+    const cars = unidasCarsFromPayload({
+      at: "2026-12-10T18:06:23.9105212-03:00",
+      data: {
+        totalRegistros: 21,
+        data: [{
+          veiculo: "HYUNDAI HB20 1.0 12V FLEX SENSE MANUAL",
+          valor: 59900,
+          quilometragem: 46966,
+          anoModelo: 2022,
+          cidadeLoja: "Belo Horizonte",
+          ufEstadoLoja: "MG",
+          slug: "hyundai-hb20-2022",
+          fotos: [{ uri: "https://www.autocerto.com/fotos/hb20.jpg" }],
+        }],
+      },
+    });
+    expect(cars[0]).toMatchObject({
+      Portal: "Unidas",
+      Valor: "R$ 59.900",
+      KM: "46.966 km",
+      Ano: "2022",
+      Link: "https://seminovos.unidas.com.br/veiculo/hyundai-hb20-2022",
+    });
+    expect(unidasLocation([{ titulo: "Belo Horizonte - MG", chave: "belo horizonte-mg" }], { cidade: "belo-horizonte" })).toEqual({
+      city: "Belo Horizonte",
+      uf: "MG",
+    });
+    const ml = mercadoLivreCars({
+      results: [{
+        title: "Onix 2022",
+        price: 62000,
+        permalink: "https://carro.mercadolivre.com.br/MLB-1",
+        thumbnail: "https://http2.mlstatic.com/onix.jpg",
+        address: { city_name: "São Paulo", state_name: "São Paulo" },
+        attributes: [{ id: "VEHICLE_YEAR", value_name: "2022" }, { id: "KILOMETERS", value_name: "30000 km" }],
+      }],
+    });
+    expect(ml[0]).toMatchObject({ Portal: "Mercado Livre", Ano: "2022", Valor: "R$ 62.000", KM: "30.000 km" });
+    const combined = combineSources([
+      { portal: "Unidas", ok: true, source: "unidas", scrapedAt: "2026-12-10T21:00:00.000Z", catalogAt: "2026-12-10T18:00:00-03:00", cars, total: 21 },
+      { portal: "OLX", ok: false, source: "blocked", scrapedAt: "2026-12-10T21:00:01.000Z", cars: [], total: 0, note: "OLX bloqueia este servidor gratuito (HTTP 403)." },
+    ], [{ nome: "antigo" }]);
+    expect(combined.live).toBe(true);
+    expect(combined.cars).toHaveLength(1);
+    expect(combined.sources.map((source) => source.portal)).toEqual(["Unidas", "OLX"]);
+    expect(combined.sources[1].live).toBe(false);
   });
 
   it("parses Brazilian prices", () => {

@@ -6,7 +6,12 @@
  * its first page of results in the HTML, so that search runs here on request.
  */
 
-const BLOCKED_PORTALS = ["OLX", "Mercado Livre", "Localiza", "Unidas", "Seminovos"];
+const ALL_PORTALS = ["OLX", "Webmotors", "Mercado Livre", "Localiza", "Unidas", "Seminovos"];
+const BLOCKED_PROBES = {
+  OLX: "https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/estado-mg/belo-horizonte-e-regiao",
+  Localiza: "https://seminovos.localiza.com/",
+  Seminovos: "https://www.seminovos.com.br/",
+};
 const IMAGE_HOSTS = new Set(["img.olx.com.br", "image.webmotors.com.br"]);
 
 export function slugify(value) {
@@ -148,6 +153,108 @@ export function webmotorsPageFromHtml(html, cidade) {
   };
 }
 
+export function formatKm(value) {
+  const amount = looseInt(value);
+  if (amount <= 0) return "";
+  return `${String(amount).replace(/\B(?=(\d{3})+(?!\d))/g, ".")} km`;
+}
+
+export function unidasCarsFromPayload(payload) {
+  const rows = payload?.data?.data || payload?.data || [];
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .map((row) => {
+      const slug = String(row?.slug || "").trim();
+      const nome = String(row?.veiculo || "").replace(/\s+/g, " ").trim();
+      if (!nome || !slug) return null;
+      const photos = Array.isArray(row.fotos) ? row.fotos : [];
+      return {
+        "Nome do Carro": nome,
+        Valor: formatBrl(row.valor),
+        KM: formatKm(row.quilometragem),
+        Localização: [row.cidadeLoja, row.ufEstadoLoja].filter(Boolean).join(" - "),
+        Imagem: photos[0]?.uri || "",
+        Link: `https://seminovos.unidas.com.br/veiculo/${slug}`,
+        Portal: "Unidas",
+        Ano: String(row.anoModelo || row.anoFabricacao || ""),
+      };
+    })
+    .filter(Boolean);
+}
+
+export function unidasLocation(locations, filters) {
+  const citySlug = slugify(filters.cidade || "");
+  const fallbackUf = String(filters.cidadeUf || filters.cidade_uf || "mg").split("-")[0].toUpperCase();
+  const match = (locations || []).find((item) => {
+    const title = slugify(String(item.titulo || "").split("-")[0]);
+    const key = slugify(String(item.chave || "").split("-")[0]);
+    return citySlug && (title === citySlug || key === citySlug);
+  });
+  if (!match) return { city: "", uf: fallbackUf };
+  const [city, state] = String(match.titulo || "").split(" - ");
+  return { city: (city || "").trim(), uf: (state || fallbackUf).trim().toUpperCase() };
+}
+
+export function mercadoLivreCars(payload) {
+  const results = payload?.results || [];
+  return results
+    .map((item) => {
+      const attributes = Array.isArray(item.attributes) ? item.attributes : [];
+      const valueOf = (id) => attributes.find((attribute) => attribute.id === id)?.value_name || "";
+      const city = item.address?.city_name || item.seller_address?.city?.name || "";
+      const state = item.address?.state_name || item.seller_address?.state?.name || "";
+      const nome = String(item.title || "").trim();
+      const link = item.permalink || "";
+      if (!nome || !link) return null;
+      return {
+        "Nome do Carro": nome,
+        Valor: formatBrl(item.price),
+        KM: formatKm(valueOf("KILOMETERS")),
+        Localização: [city, state].filter(Boolean).join(" - "),
+        Imagem: item.thumbnail || "",
+        Link: link,
+        Portal: "Mercado Livre",
+        Ano: String(valueOf("VEHICLE_YEAR") || "").slice(0, 4),
+      };
+    })
+    .filter(Boolean);
+}
+
+export function combineSources(attempts, snapshot) {
+  const sources = [];
+  const cars = [];
+  for (const attempt of attempts) {
+    const found = attempt.cars || [];
+    sources.push({
+      portal: attempt.portal,
+      live: Boolean(attempt.ok),
+      source: attempt.source,
+      scrapedAt: attempt.scrapedAt,
+      catalogAt: attempt.catalogAt || "",
+      count: found.length,
+      totalOnSource: attempt.total || found.length,
+      note: attempt.note || "",
+    });
+    if (attempt.ok) cars.push(...found);
+  }
+  if (!cars.length && Array.isArray(snapshot) && snapshot.length) {
+    const scrapedAt = new Date().toISOString();
+    sources.push({
+      portal: "Cópia salva",
+      live: false,
+      source: "snapshot",
+      scrapedAt,
+      catalogAt: "",
+      count: snapshot.length,
+      totalOnSource: snapshot.length,
+      note: "Cópia salva do projeto. Não é uma busca ao vivo.",
+    });
+    return { cars: snapshot, sources, live: false, source: "snapshot" };
+  }
+  const live = sources.some((source) => source.live);
+  return { cars, sources, live, source: live ? "live" : "empty" };
+}
+
 export function searchOutcome({ webmotors, snapshot }) {
   if (webmotors?.ok) {
     return {
@@ -190,9 +297,13 @@ function selectedPortals(filters) {
   return Array.isArray(filters.portals) ? filters.portals.filter(Boolean) : [];
 }
 
-function wantsWebmotors(filters) {
-  const portals = selectedPortals(filters);
-  return portals.length === 0 || portals.includes("Webmotors");
+function requestedPortals(filters) {
+  const selected = selectedPortals(filters);
+  return selected.length ? selected : ALL_PORTALS;
+}
+
+function wantsPortal(filters, portal) {
+  return requestedPortals(filters).includes(portal);
 }
 
 async function fetchWebmotors(filters) {
@@ -231,6 +342,154 @@ async function fetchWebmotors(filters) {
   return { ok: true, cars: unique, logs, catalogAt: page.catalogAt, total };
 }
 
+const BROWSER_HEADERS = {
+  "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
+  "Accept-Language": "pt-BR,pt;q=0.9",
+};
+
+export async function fetchUnidas(filters) {
+  const scrapedAt = new Date().toISOString();
+  const search = String(filters.modelo || filters.marca || "").trim();
+  const facetUrl = new URL("https://seminovos.unidas.com.br/api/v1/site/VeiculosFiltros/obter-filtros");
+  if (search) facetUrl.searchParams.set("Search", search);
+  const facetResponse = await fetch(facetUrl, { cache: "no-store", headers: { ...BROWSER_HEADERS, Accept: "application/json" } });
+  if (!facetResponse.ok) {
+    return { portal: "Unidas", ok: false, source: "blocked", scrapedAt, cars: [], total: 0, note: `Unidas respondeu ${facetResponse.status}.` };
+  }
+  const facets = (await facetResponse.json())?.data || {};
+  const marca = (facets.marcas || []).find((item) => slugify(item.titulo) === slugify(filters.marca)) || (!filters.marca && filters.modelo ? facets.marcas?.[0] : null);
+  const modelo = (facets.modelos || []).find((item) => slugify(item.titulo) === slugify(filters.modelo)) || null;
+  if (filters.marca && !marca) {
+    return { portal: "Unidas", ok: true, source: "unidas", scrapedAt, cars: [], total: 0, catalogAt: "", note: "Unidas não tem essa marca no estoque agora." };
+  }
+  if (filters.modelo && !modelo) {
+    return { portal: "Unidas", ok: true, source: "unidas", scrapedAt, cars: [], total: 0, catalogAt: "", note: "Unidas não tem esse modelo no estoque agora." };
+  }
+  const place = unidasLocation(facets.localizacoes, filters);
+  const listUrl = new URL("https://seminovos.unidas.com.br/api/v1/site/VeiculosFiltros/buscar");
+  if (marca?.id) listUrl.searchParams.append("MarcaIds", marca.id);
+  if (modelo?.id) listUrl.searchParams.append("ModeloIds", modelo.id);
+  if (place.uf) listUrl.searchParams.set("Estado", place.uf);
+  if (place.city) listUrl.searchParams.set("Cidade", place.city);
+  const precoMin = looseInt(filters.precoMin || filters.preco_min);
+  const precoMax = looseInt(filters.precoMax || filters.preco_max);
+  const anoMin = looseInt(filters.anoMin || filters.ano_min);
+  const anoMax = looseInt(filters.anoMax || filters.ano_max);
+  const kmMin = looseInt(filters.kmMin || filters.km_min);
+  const kmMax = looseInt(filters.kmMax || filters.km_max);
+  if (precoMin) listUrl.searchParams.set("PrecoDe", String(precoMin));
+  if (precoMax) listUrl.searchParams.set("PrecoAte", String(precoMax));
+  if (anoMin) listUrl.searchParams.set("AnoDe", String(anoMin));
+  if (anoMax) listUrl.searchParams.set("AnoAte", String(anoMax));
+  if (kmMin) listUrl.searchParams.set("KmDe", String(kmMin));
+  if (kmMax) listUrl.searchParams.set("KmAte", String(kmMax));
+  listUrl.searchParams.set("Pagina", "1");
+  listUrl.searchParams.set("ItensPorPagina", "24");
+  const listResponse = await fetch(listUrl, { cache: "no-store", headers: { ...BROWSER_HEADERS, Accept: "application/json" } });
+  if (!listResponse.ok) {
+    return { portal: "Unidas", ok: false, source: "blocked", scrapedAt, cars: [], total: 0, note: `Unidas respondeu ${listResponse.status} na lista.` };
+  }
+  const payload = await listResponse.json();
+  const cars = unidasCarsFromPayload(payload).filter((car) => carMatches(car, filters));
+  const total = looseInt(payload?.data?.totalRegistros) || cars.length;
+  return {
+    portal: "Unidas",
+    ok: true,
+    source: "unidas",
+    scrapedAt,
+    catalogAt: payload?.at || "",
+    cars,
+    total,
+    note: "",
+  };
+}
+
+let mercadoLivreToken = { value: "", expiresAt: 0 };
+
+async function mercadoLivreAccessToken(env) {
+  const clientId = env?.MERCADOLIBRE_CLIENT_ID || "";
+  const clientSecret = env?.MERCADOLIBRE_CLIENT_SECRET || "";
+  if (!clientId || !clientSecret) return "";
+  if (mercadoLivreToken.value && mercadoLivreToken.expiresAt > Date.now() + 60_000) return mercadoLivreToken.value;
+  const body = new URLSearchParams({ grant_type: "client_credentials", client_id: clientId, client_secret: clientSecret });
+  const response = await fetch("https://api.mercadolibre.com/oauth/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+    body,
+  });
+  if (!response.ok) return "";
+  const payload = await response.json();
+  mercadoLivreToken = { value: payload.access_token || "", expiresAt: Date.now() + Number(payload.expires_in || 0) * 1000 };
+  return mercadoLivreToken.value;
+}
+
+async function fetchMercadoLivre(filters, env) {
+  const scrapedAt = new Date().toISOString();
+  const token = await mercadoLivreAccessToken(env);
+  if (!token) {
+    return {
+      portal: "Mercado Livre",
+      ok: false,
+      source: "needs_token",
+      scrapedAt,
+      cars: [],
+      total: 0,
+      note: "A busca pública do Mercado Livre exige um aplicativo gratuito. Falta MERCADOLIBRE_CLIENT_ID e MERCADOLIBRE_CLIENT_SECRET.",
+    };
+  }
+  const query = [filters.marca, filters.modelo, filters.cidade].filter(Boolean).join(" ") || "carros";
+  const url = new URL("https://api.mercadolibre.com/sites/MLB/search");
+  url.searchParams.set("category", "MLB1744");
+  url.searchParams.set("q", query);
+  url.searchParams.set("limit", "24");
+  const response = await fetch(url, { cache: "no-store", headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } });
+  if (!response.ok) {
+    return { portal: "Mercado Livre", ok: false, source: "blocked", scrapedAt, cars: [], total: 0, note: `Mercado Livre respondeu ${response.status}.` };
+  }
+  const payload = await response.json();
+  const cars = mercadoLivreCars(payload).filter((car) => carMatches(car, filters));
+  return {
+    portal: "Mercado Livre",
+    ok: true,
+    source: "mercadolivre",
+    scrapedAt,
+    catalogAt: scrapedAt,
+    cars,
+    total: looseInt(payload?.paging?.total) || cars.length,
+    note: "",
+  };
+}
+
+async function fetchBlockedPortal(portal) {
+  const scrapedAt = new Date().toISOString();
+  const url = BLOCKED_PROBES[portal];
+  try {
+    const response = await fetch(url, { cache: "no-store", redirect: "manual", headers: BROWSER_HEADERS });
+    const blocked = response.status === 403 || response.status === 401 || response.status === 429 || response.status === 503;
+    return {
+      portal,
+      ok: false,
+      source: "blocked",
+      scrapedAt,
+      cars: [],
+      total: 0,
+      note: blocked
+        ? `${portal} bloqueia este servidor gratuito (HTTP ${response.status}).`
+        : `${portal} respondeu HTTP ${response.status} sem uma lista de anúncios utilizável.`,
+    };
+  } catch (error) {
+    return {
+      portal,
+      ok: false,
+      source: "blocked",
+      scrapedAt,
+      cars: [],
+      total: 0,
+      note: `${portal} não respondeu: ${error instanceof Error ? error.message : "erro de rede"}.`,
+    };
+  }
+}
+
 async function loadSnapshot(request) {
   const response = await fetch(new URL("/data/listings.json", request.url));
   if (!response.ok) return [];
@@ -255,6 +514,7 @@ function sseResponse(events) {
 }
 
 function searchReport(outcome, logs) {
+  const liveSource = (outcome.sources || []).find((source) => source.live);
   return {
     success: true,
     data: outcome.cars,
@@ -263,13 +523,14 @@ function searchReport(outcome, logs) {
     message: logs.join(" "),
     live: outcome.live,
     source: outcome.source,
-    scrapedAt: new Date().toISOString(),
-    catalogAt: outcome.catalogAt,
-    totalOnSource: outcome.totalOnSource,
+    sources: outcome.sources || [],
+    scrapedAt: liveSource?.scrapedAt || outcome.sources?.[0]?.scrapedAt || new Date().toISOString(),
+    catalogAt: liveSource?.catalogAt || "",
+    totalOnSource: liveSource?.totalOnSource || outcome.cars.length,
   };
 }
 
-async function handleScraping(request) {
+async function handleScraping(request, env) {
   let filters = {};
   try {
     filters = await request.json();
@@ -278,35 +539,57 @@ async function handleScraping(request) {
   }
   const url = new URL(request.url);
   const stream = url.searchParams.get("stream") === "1" || (request.headers.get("accept") || "").includes("text/event-stream");
-  const logs = [
-    "Busca online no plano gratuito: só a Webmotors publica os anúncios no HTML.",
-    "OLX, Mercado Livre, Localiza, Unidas e Seminovos bloqueiam este servidor ou exigem um navegador.",
-  ];
-  const skipped = selectedPortals(filters).filter((portal) => portal !== "Webmotors");
-  if (skipped.length) {
-    logs.push(`Sem navegador neste host: ${skipped.join(", ")}.`);
-  } else if (!selectedPortals(filters).length) {
-    logs.push(`Sem navegador neste host: ${BLOCKED_PORTALS.join(", ")}.`);
+  const logs = [];
+  const jobs = [];
+  if (wantsPortal(filters, "Webmotors")) {
+    jobs.push(fetchWebmotors(filters).then((result) => ({
+      portal: "Webmotors",
+      ok: result.ok,
+      source: result.ok ? "webmotors" : "blocked",
+      scrapedAt: new Date().toISOString(),
+      catalogAt: result.catalogAt,
+      cars: result.cars,
+      total: result.total,
+      note: result.ok ? "" : (result.logs || []).join(" "),
+      logs: result.logs,
+    })).catch((error) => ({
+      portal: "Webmotors",
+      ok: false,
+      source: "blocked",
+      scrapedAt: new Date().toISOString(),
+      cars: [],
+      total: 0,
+      note: `Webmotors falhou: ${error instanceof Error ? error.message : "erro de rede"}.`,
+    })));
   }
-
-  let webmotors = null;
-  if (wantsWebmotors(filters)) {
-    try {
-      webmotors = await fetchWebmotors(filters);
-      logs.push(...webmotors.logs);
-    } catch (error) {
-      logs.push(`Webmotors falhou: ${error instanceof Error ? error.message : "erro de rede"}.`);
-      webmotors = { ok: false, cars: [], catalogAt: "", total: 0 };
-    }
+  if (wantsPortal(filters, "Unidas")) {
+    jobs.push(fetchUnidas(filters).catch((error) => ({
+      portal: "Unidas",
+      ok: false,
+      source: "blocked",
+      scrapedAt: new Date().toISOString(),
+      cars: [],
+      total: 0,
+      note: `Unidas falhou: ${error instanceof Error ? error.message : "erro de rede"}.`,
+    })));
   }
+  if (wantsPortal(filters, "Mercado Livre")) jobs.push(fetchMercadoLivre(filters, env));
+  for (const portal of Object.keys(BLOCKED_PROBES)) {
+    if (wantsPortal(filters, portal)) jobs.push(fetchBlockedPortal(portal));
+  }
+  const attempts = await Promise.all(jobs);
+  for (const attempt of attempts) {
+    if (attempt.logs) logs.push(...attempt.logs);
+    else if (attempt.note) logs.push(attempt.note);
+    else if (attempt.ok) logs.push(`${attempt.portal}: ${attempt.cars.length} anúncios ao vivo.`);
+  }
+  const anyLive = attempts.some((attempt) => attempt.ok);
   let snapshot = [];
-  if (!webmotors?.ok) {
+  if (!anyLive) {
     snapshot = (await loadSnapshot(request)).filter((car) => carMatches(car, filters));
-    if (snapshot.length) {
-      logs.push(`A busca ao vivo não respondeu. Mostrando a cópia salva de ${snapshot.length} anúncios. Isso não é uma busca ao vivo.`);
-    }
+    if (snapshot.length) logs.push(`Nenhuma fonte respondeu ao vivo. A lista abaixo é a cópia salva de ${snapshot.length} anúncios.`);
   }
-  const report = searchReport(searchOutcome({ webmotors, snapshot }), logs);
+  const report = searchReport(combineSources(attempts, snapshot), logs);
 
   if (!stream) {
     return Response.json(report, { headers: { "cache-control": "no-store", "access-control-allow-origin": "*" } });
@@ -318,6 +601,7 @@ async function handleScraping(request) {
     data: {
       live: report.live,
       source: report.source,
+      sources: report.sources,
       scrapedAt: report.scrapedAt,
       catalogAt: report.catalogAt,
       totalOnSource: report.totalOnSource,
@@ -358,7 +642,7 @@ async function handleImageProxy(request) {
 }
 
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
     const url = new URL(request.url);
     if (request.method === "OPTIONS") {
       return new Response(null, {
@@ -372,8 +656,9 @@ export default {
     if (url.pathname === "/api/ping") {
       return Response.json({
         message: "MelhorCarro na Cloudflare Pages",
-        live_scraping: ["Webmotors"],
-        needs_browser: BLOCKED_PORTALS,
+        live_scraping: ["Webmotors", "Unidas"],
+        needs_token: ["Mercado Livre"],
+        blocked_here: Object.keys(BLOCKED_PROBES),
         timestamp: new Date().toISOString(),
       });
     }
@@ -381,7 +666,7 @@ export default {
     if (url.pathname === "/api/scraping/stop" && request.method === "POST") {
       return Response.json({ success: true, message: "Nada em execução neste host." });
     }
-    if (url.pathname === "/api/scraping" && request.method === "POST") return handleScraping(request);
+    if (url.pathname === "/api/scraping" && request.method === "POST") return handleScraping(request, env);
     if (url.pathname.startsWith("/api/")) {
       return Response.json({ error: "API endpoint not found" }, { status: 404 });
     }

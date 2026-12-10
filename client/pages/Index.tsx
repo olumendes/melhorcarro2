@@ -196,6 +196,17 @@ const TRACAO_OPTIONS = ["", "Dianteira", "4x2", "4x4", "Integral", "Traseira"];
 const VEICULO_OPTIONS = ["", "Carro", "Moto", "Caminhão"];
 const SITUACAO_OPTIONS = ["", "Zero km", "Seminovo", "Usado"];
 
+function readSearchReport(parsed: any, cars: any[]) {
+  return {
+    live: Boolean(parsed?.live),
+    source: String(parsed?.source || (parsed?.live ? "live" : "empty")),
+    scrapedAt: parsed?.scrapedAt || "",
+    catalogAt: parsed?.catalogAt || "",
+    totalOnSource: Number(parsed?.totalOnSource) || cars.length,
+    sources: Array.isArray(parsed?.sources) ? parsed.sources : [],
+  };
+}
+
 function formatCollectedAt(value: string) {
   const date = new Date(value);
   if (!value || Number.isNaN(date.getTime())) return "";
@@ -225,10 +236,20 @@ export default function Index() {
   const [isLoading, setIsLoading] = React.useState(false);
   const [searchReport, setSearchReport] = React.useState<{
     live: boolean;
-    source: "webmotors" | "snapshot" | "imported" | "empty";
+    source: string;
     scrapedAt: string;
     catalogAt: string;
     totalOnSource: number;
+    sources: Array<{
+      portal: string;
+      live: boolean;
+      source: string;
+      scrapedAt: string;
+      catalogAt?: string;
+      count: number;
+      totalOnSource?: number;
+      note?: string;
+    }>;
   } | null>(null);
   const [loadingNow, setLoadingNow] = React.useState(() => Date.now());
   const [isDarkMode, setIsDarkMode] = React.useState(false);
@@ -1058,6 +1079,14 @@ export default function Index() {
         scrapedAt: "",
         catalogAt: "",
         totalOnSource: originalImportedData.length,
+        sources: [{
+          portal: "Planilha importada",
+          live: false,
+          source: "imported",
+          scrapedAt: "",
+          count: originalImportedData.length,
+          note: "Planilha importada neste navegador. Esta lista não veio de uma busca ao vivo.",
+        }],
       });
       setStreamLogs((s) => [
         ...s,
@@ -1159,15 +1188,7 @@ export default function Index() {
             const parsed = JSON.parse(payload);
             const cars = Array.isArray(parsed) ? parsed : parsed.cars || parsed.data || [];
             if (event === "done") completedItems = cars;
-            if (!Array.isArray(parsed)) {
-              setSearchReport({
-                live: Boolean(parsed.live),
-                source: parsed.source === "webmotors" || parsed.source === "snapshot" || parsed.source === "imported" ? parsed.source : parsed.live ? "webmotors" : "empty",
-                scrapedAt: parsed.scrapedAt || "",
-                catalogAt: parsed.catalogAt || "",
-                totalOnSource: Number(parsed.totalOnSource) || cars.length,
-              });
-            }
+            if (!Array.isArray(parsed)) setSearchReport(readSearchReport(parsed, cars));
           } else if (event === "process_exit" && completedItems === null) {
             processError ||= `O processo terminou sem resultados: ${payload}`;
           }
@@ -1382,13 +1403,7 @@ export default function Index() {
         setStreamLogs((s) => [...s, "✅ Resposta recebida do servidor"]);
         const data = await res.json();
         const items = (data?.data || data?.cars || []) as any[];
-        setSearchReport({
-          live: Boolean(data?.live),
-          source: data?.source === "webmotors" || data?.source === "snapshot" ? data.source : data?.live ? "webmotors" : "empty",
-          scrapedAt: data?.scrapedAt || "",
-          catalogAt: data?.catalogAt || "",
-          totalOnSource: Number(data?.totalOnSource) || items.length,
-        });
+        setSearchReport(readSearchReport(data, items));
         setStreamLogs((s) => [...s, `📦 Processando ${items.length} carros...`]);
         const timestamp = Date.now();
         const mappedArr: CarData[] = items.map((car: any, idx: number) => ({
@@ -3121,22 +3136,21 @@ export default function Index() {
                 </Button>
               </div>
             </div>
-            {searchReport && (
-              <p
-                data-testid="search-source"
-                className={
-                  searchReport.live
-                    ? "mb-4 text-xs text-slate-500"
-                    : "mb-4 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900"
-                }
-              >
-                {searchReport.live
-                  ? `Ao vivo na Webmotors · coletado ${formatCollectedAt(searchReport.scrapedAt)}${searchReport.totalOnSource ? ` · ${searchReport.totalOnSource} anúncios nesse filtro agora` : ""}`
-                  : searchReport.source === "imported"
-                    ? "Planilha importada neste navegador. Esta lista não veio de uma busca ao vivo."
-                    : `Cópia salva do projeto, não é uma busca ao vivo${searchReport.scrapedAt ? ` · lida em ${formatCollectedAt(searchReport.scrapedAt)}` : ""}.`}
-              </p>
-            )}
+            {searchReport?.sources?.length ? (
+              <div className="mb-4 space-y-1" data-testid="search-source">
+                {searchReport.sources.map((source) => (
+                  <p
+                    key={source.portal}
+                    data-testid={`source-${source.portal}`}
+                    className={source.live ? "text-xs text-slate-500" : "rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900"}
+                  >
+                    {source.live
+                      ? `${source.portal} · ao vivo · coletado ${formatCollectedAt(source.scrapedAt)} · ${source.count}${source.totalOnSource ? ` de ${source.totalOnSource}` : ""}`
+                      : `${source.portal} · ${source.note || "não é uma busca ao vivo"}${source.scrapedAt ? ` · consultado ${formatCollectedAt(source.scrapedAt)}` : ""}`}
+                  </p>
+                ))}
+              </div>
+            ) : null}
 
             {/* Loading State with Tips */}
             {isLoading && displayedListings.length === 0 && (
