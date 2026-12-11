@@ -24,3 +24,5 @@ dist-ssr
 *.sw?
 
 .config/
+scripts/olx.config.json
+scripts/olx-tunnel.log

@@ -23,6 +23,7 @@ import {
   generateMockData,
   type CarData,
 } from "@/lib/excel-utils";
+import { applyOlxDetail, inferFromName, withBlankFirst } from "@/lib/car-facts";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -196,23 +197,58 @@ const TRACAO_OPTIONS = ["", "Dianteira", "4x2", "4x4", "Integral", "Traseira"];
 const VEICULO_OPTIONS = ["", "Carro", "Moto", "Caminhão"];
 const SITUACAO_OPTIONS = ["", "Zero km", "Seminovo", "Usado"];
 
+function readSearchReport(parsed: any, cars: any[]) {
+  return {
+    live: Boolean(parsed?.live),
+    source: String(parsed?.source || (parsed?.live ? "live" : "empty")),
+    scrapedAt: parsed?.scrapedAt || "",
+    catalogAt: parsed?.catalogAt || "",
+    totalOnSource: Number(parsed?.totalOnSource) || cars.length,
+    sources: Array.isArray(parsed?.sources) ? parsed.sources : [],
+  };
+}
+
+function formatCollectedAt(value: string) {
+  const date = new Date(value);
+  if (!value || Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat("pt-BR", {
+    dateStyle: "short",
+    timeStyle: "medium",
+    timeZone: "America/Sao_Paulo",
+  }).format(date);
+}
+
 export default function Index() {
   const [carListings, setCarListings] = React.useState<CarData[]>([]);
   const [originalImportedData, setOriginalImportedData] = React.useState<
     CarData[]
   >([]);
   const colorOptions = React.useMemo(
-    () =>
-      Array.from(
-        new Set(
-          [...COR_OPTIONS, ...originalImportedData.map((car) => car.cor || "")].filter(
-            Boolean,
-          ),
-        ),
-      ),
+    () => withBlankFirst([...COR_OPTIONS, ...originalImportedData.map((car) => car.cor || "")]),
     [originalImportedData],
   );
+  const [olxLive, setOlxLive] = React.useState(false);
+  const olxLiveRef = React.useRef(false);
+  const [olxPcOnline, setOlxPcOnline] = React.useState<boolean | null>(null);
+  const [detailStatus, setDetailStatus] = React.useState<string | null>(null);
   const [isLoading, setIsLoading] = React.useState(false);
+  const [searchReport, setSearchReport] = React.useState<{
+    live: boolean;
+    source: string;
+    scrapedAt: string;
+    catalogAt: string;
+    totalOnSource: number;
+    sources: Array<{
+      portal: string;
+      live: boolean;
+      source: string;
+      scrapedAt: string;
+      catalogAt?: string;
+      count: number;
+      totalOnSource?: number;
+      note?: string;
+    }>;
+  } | null>(null);
   const [loadingNow, setLoadingNow] = React.useState(() => Date.now());
   const [isDarkMode, setIsDarkMode] = React.useState(false);
   const abortControllerRef = React.useRef<AbortController | null>(null);
@@ -323,6 +359,7 @@ export default function Index() {
       manualCaptcha: filters.manualCaptcha,
       forbiddenWords: forbiddenWords,
       portals: selectedSites,
+      olxLive: olxLiveRef.current,
       zenrowsApiKey:
         zenrowsKey && zenrowsKey.trim() ? zenrowsKey.trim() : undefined,
     };
@@ -831,8 +868,36 @@ export default function Index() {
     });
   }
 
+  React.useEffect(() => {
+    if (!olxLive) return;
+    let cancelled = false;
+    const load = () => {
+      fetch(getApiUrl("/api/olx-status"))
+        .then((response) => response.json())
+        .then((payload) => {
+          if (!cancelled) setOlxPcOnline(Boolean(payload?.online));
+        })
+        .catch(() => {
+          if (!cancelled) setOlxPcOnline(false);
+        });
+    };
+    load();
+    const timer = window.setInterval(load, 20000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [olxLive]);
+
   const filterImportedData = (data: CarData[]) => {
-    return data.filter((car) => {
+    return data.filter((input) => {
+      const inferred = inferFromName(input.nome);
+      const car = {
+        ...input,
+        combustivel: input.combustivel || inferred.combustivel,
+        transmissao: input.transmissao || input.cambio || inferred.transmissao,
+        motor: input.motor || inferred.motor,
+      };
       // Forbidden words
       if (hasForbidden(car)) return false;
 
@@ -1010,6 +1075,37 @@ export default function Index() {
     });
   };
 
+  const loadOlxDetails = async (cars: CarData[], captureDetails: boolean) => {
+    if (!captureDetails) return;
+    const targets = cars.filter((car) => car.portal === "OLX" && car.link.includes("olx.com.br")).slice(0, 24);
+    if (!targets.length) return;
+    if (!olxLiveRef.current) {
+      setDetailStatus("Detalhes da OLX indisponíveis: marque OLX ao vivo com o PC ligado.");
+      return;
+    }
+    setDetailStatus("Buscando a descrição e os dados de cada anúncio OLX no PC...");
+    for (const car of targets) {
+      try {
+        const response = await fetch(getApiUrl("/api/olx-detail"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: car.link }),
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          setDetailStatus(payload.message || "Detalhes da OLX indisponíveis.");
+          if (response.status === 503 || response.status === 409) return;
+          continue;
+        }
+        setListingsWithMeta((prev) => prev.map((item) => (item.id === car.id ? applyOlxDetail(item, payload) : item)));
+      } catch {
+        setDetailStatus("Detalhes da OLX indisponíveis: o PC não respondeu.");
+        return;
+      }
+    }
+    setDetailStatus("Descrições e detalhes da OLX carregados.");
+  };
+
   const handleSearch = async () => {
     // Validate portal requirements first
     const validation = validatePortalRequirements();
@@ -1035,6 +1131,21 @@ export default function Index() {
 
     // If we have imported data, filter it instead of scraping new data
     if (originalImportedData.length > 0) {
+      setSearchReport({
+        live: false,
+        source: "imported",
+        scrapedAt: "",
+        catalogAt: "",
+        totalOnSource: originalImportedData.length,
+        sources: [{
+          portal: "Planilha importada",
+          live: false,
+          source: "imported",
+          scrapedAt: "",
+          count: originalImportedData.length,
+          note: "Planilha importada neste navegador. Esta lista não veio de uma busca ao vivo.",
+        }],
+      });
       setStreamLogs((s) => [
         ...s,
         `📂 Filtrando ${originalImportedData.length} carros importados...`,
@@ -1060,6 +1171,8 @@ export default function Index() {
     setImportError(null);
     setListingsWithMeta([]);
     setStreamLogs([]);
+    setSearchReport(null);
+    setDetailStatus(null);
     setSessionId(null);
 
     if (!preferWorker) {
@@ -1130,8 +1243,11 @@ export default function Index() {
           } else if (event === "error") {
             processError = payload;
             setStreamLogs((s) => [...s, `❌ ${payload}`]);
-          } else if (event === "done") {
-            completedItems = JSON.parse(payload);
+          } else if (event === "meta" || event === "done") {
+            const parsed = JSON.parse(payload);
+            const cars = Array.isArray(parsed) ? parsed : parsed.cars || parsed.data || [];
+            if (event === "done") completedItems = cars;
+            if (!Array.isArray(parsed)) setSearchReport(readSearchReport(parsed, cars));
           } else if (event === "process_exit" && completedItems === null) {
             processError ||= `O processo terminou sem resultados: ${payload}`;
           }
@@ -1186,6 +1302,7 @@ export default function Index() {
         setListingsWithMeta(sorted);
         setLoadingStats({ carsFound: sorted.length, isCollecting: false, startTime: null });
         setStreamLogs((s) => [...s, `✨ Busca concluída! ${sorted.length} carros encontrados após filtros.`]);
+        void loadOlxDetails(sorted, Boolean(filters.captureDetails));
       } catch (e: any) {
         // Don't show error if request was aborted by user
         if (e.name !== 'AbortError') {
@@ -1345,7 +1462,8 @@ export default function Index() {
         if (!res.ok) throw new Error(await res.text());
         setStreamLogs((s) => [...s, "✅ Resposta recebida do servidor"]);
         const data = await res.json();
-        const items = (data?.data || []) as any[];
+        const items = (data?.data || data?.cars || []) as any[];
+        setSearchReport(readSearchReport(data, items));
         setStreamLogs((s) => [...s, `📦 Processando ${items.length} carros...`]);
         const timestamp = Date.now();
         const mappedArr: CarData[] = items.map((car: any, idx: number) => ({
@@ -1381,6 +1499,7 @@ export default function Index() {
         const sorted = sortCarListings(filtered, sortBy, sortDirection);
         setListingsWithMeta(sorted);
         setStreamLogs((s) => [...s, `✨ Busca concluída! ${sorted.length} carros encontrados após filtros.`]);
+        void loadOlxDetails(sorted, Boolean(filters.captureDetails));
       } catch (e: any) {
         setImportError("Falha ao executar scraping");
         setStreamLogs((s) => [...s, `❌ Falha ao executar scraping: ${e.message}`]);
@@ -2167,6 +2286,33 @@ export default function Index() {
                       💡 Localiza e Unidas requerem Preço Mínimo ≥ R$ 50.000
                     </div>
                   )}
+                  <label className="flex items-start gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      data-testid="olx-live"
+                      checked={olxLive}
+                      onChange={(event) => {
+                        const enabled = event.target.checked;
+                        olxLiveRef.current = enabled;
+                        setOlxLive(enabled);
+                        if (enabled && selectedSites.length > 0 && !selectedSites.includes("OLX")) {
+                          setSelectedSites((sites) => Array.from(new Set([...sites, "OLX"])));
+                        }
+                      }}
+                    />
+                    <span>
+                      OLX ao vivo
+                      <span className="block text-xs text-slate-500">
+                        {olxLive
+                          ? olxPcOnline
+                            ? "PC ligado. A próxima busca consulta a OLX agora."
+                            : olxPcOnline === false
+                              ? "PC offline. A busca usa o cache, com o horário da coleta."
+                              : "Verificando o PC..."
+                          : "Desligado: usa o cache coletado no PC."}
+                      </span>
+                    </span>
+                  </label>
                 </div>
 
                 <div
@@ -2870,6 +3016,33 @@ export default function Index() {
                         💡 Localiza e Unidas requerem Preço Mínimo ≥ R$ 50.000
                       </div>
                     )}
+                    <label className="flex items-start gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        data-testid="olx-live-mobile"
+                        checked={olxLive}
+                        onChange={(event) => {
+                          const enabled = event.target.checked;
+                          olxLiveRef.current = enabled;
+                          setOlxLive(enabled);
+                          if (enabled && selectedSites.length > 0 && !selectedSites.includes("OLX")) {
+                            setSelectedSites((sites) => Array.from(new Set([...sites, "OLX"])));
+                          }
+                        }}
+                      />
+                      <span>
+                        OLX ao vivo
+                        <span className="block text-xs text-slate-500">
+                          {olxLive
+                            ? olxPcOnline
+                              ? "PC ligado. A próxima busca consulta a OLX agora."
+                              : olxPcOnline === false
+                                ? "PC offline. A busca usa o cache, com o horário da coleta."
+                                : "Verificando o PC..."
+                            : "Desligado: usa o cache coletado no PC."}
+                        </span>
+                      </span>
+                    </label>
                   </div>
 
                   <div className="space-y-3">
@@ -3078,6 +3251,28 @@ export default function Index() {
                 </Button>
               </div>
             </div>
+            {searchReport?.sources?.length ? (
+              <div className="mb-4 space-y-1" data-testid="search-source">
+                {searchReport.sources.map((source) => (
+                  <p
+                    key={source.portal}
+                    data-testid={`source-${source.portal}`}
+                    className={source.live ? "text-xs text-slate-500" : "rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900"}
+                  >
+                    {source.live
+                      ? `${source.portal} · ao vivo agora · ${formatCollectedAt(source.scrapedAt)} · ${source.count}${source.totalOnSource ? ` de ${source.totalOnSource}` : ""}`
+                      : source.source === "olx-cache"
+                        ? `${source.portal} · coletado ${formatCollectedAt(source.scrapedAt)} · ${source.count} anúncios. Não é uma busca ao vivo.`
+                        : `${source.portal} · ${source.note || "não é uma busca ao vivo"}${source.scrapedAt ? ` · consultado ${formatCollectedAt(source.scrapedAt)}` : ""}`}
+                  </p>
+                ))}
+              </div>
+            ) : null}
+            {detailStatus && (
+              <p data-testid="detail-status" className="mb-4 text-sm text-slate-600">
+                {detailStatus}
+              </p>
+            )}
 
             {/* Loading State with Tips */}
             {isLoading && displayedListings.length === 0 && (

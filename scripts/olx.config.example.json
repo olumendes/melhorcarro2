@@ -1,0 +1,6 @@
+{
+  "ingestUrl": "https://melhorcarro2.pages.dev/api/olx-ingest",
+  "token": "COLE_AQUI_O_TOKEN_OLX_INGEST",
+  "searchesFile": "scripts/olx-searches.json",
+  "pauseSeconds": 2
+}

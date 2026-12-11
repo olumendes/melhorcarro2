@@ -1,6 +1,15 @@
-# Cloudflare Pages configuration
-# This file is used for deploying the frontend to Cloudflare Pages
-# The backend runs on your local server via Cloudflare Tunnel
+# Cloudflare Pages. The same deployment serves the React app and /api/*.
+# Live search is the Webmotors HTML catalog. Browser scrapers stay on a local
+# machine: this free host cannot run Playwright, and the other sites block it.
+# Deploy: npm run build:pages && npx wrangler pages deploy dist/spa --project-name melhorcarro2
+# The public site is https://melhorcarro2.pages.dev
+# Do not deploy to the existing "melhorcarro" project: that name is another site.
 
-name = "melhorcarro-front"
+name = "melhorcarro2"
 pages_build_output_dir = "dist/spa"
+compatibility_date = "2025-09-10"
+
+# Free KV filled by the home collector. The id is account-specific.
+[[kv_namespaces]]
+binding = "OLX_CACHE"
+id = "10ff5136dac44b56bbf8c87b34ab335d"
