@@ -745,6 +745,57 @@ async function fetchOlx(filters, env) {
   };
 }
 
+async function handleOlxDetail(request, env) {
+  let body = {};
+  try {
+    body = await request.json();
+  } catch {
+    body = {};
+  }
+  const target = String(body.url || "");
+  if (!target.includes("olx.com.br")) {
+    return Response.json({ error: "url", message: "URL de anúncio OLX inválida." }, { status: 400 });
+  }
+  const tunnel = await registeredTunnel(env);
+  if (!tunnel) {
+    return Response.json(
+      { error: "pc_offline", message: "Detalhes da OLX indisponíveis: o PC está offline." },
+      { status: 503, headers: { "cache-control": "no-store" } },
+    );
+  }
+  let response;
+  try {
+    response = await fetch(`${tunnel.url}/olx/detail`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${env.OLX_INGEST_TOKEN || ""}`,
+      },
+      body: JSON.stringify({ url: target }),
+      signal: AbortSignal.timeout(25000),
+    });
+  } catch {
+    return Response.json(
+      { error: "pc_offline", message: "Detalhes da OLX indisponíveis: o PC não respondeu." },
+      { status: 503, headers: { "cache-control": "no-store" } },
+    );
+  }
+  const text = await response.text();
+  if (response.status === 404) {
+    return Response.json(
+      { error: "collector_old", message: "O coletor no PC ainda não busca detalhes. Copie os scripts novos e reinicie a tarefa." },
+      { status: 409, headers: { "cache-control": "no-store" } },
+    );
+  }
+  if (!response.ok) {
+    return Response.json(
+      { error: "detail_failed", message: `A OLX não devolveu os detalhes deste anúncio (HTTP ${response.status}).`, body: text.slice(0, 300) },
+      { status: 502, headers: { "cache-control": "no-store" } },
+    );
+  }
+  return new Response(text, { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+}
+
 async function handleOlxStatus(env) {
   const tunnel = await registeredTunnel(env);
   if (!tunnel) return Response.json({ online: false }, { headers: { "cache-control": "no-store" } });
@@ -1023,6 +1074,7 @@ export default {
       return Response.json({ success: true, message: "Nada em execução neste host." });
     }
     if (url.pathname === "/api/olx-status" && request.method === "GET") return handleOlxStatus(env);
+    if (url.pathname === "/api/olx-detail" && request.method === "POST") return handleOlxDetail(request, env);
     if (url.pathname === "/api/olx-ingest" && request.method === "POST") return handleOlxIngest(request, env);
     if (url.pathname === "/api/scraping" && request.method === "POST") return handleScraping(request, env);
     if (url.pathname.startsWith("/api/")) {

@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from olx_listings import listings_from_olx_html, olx_cache_key
+from olx_listings import details_from_olx_html, listings_from_olx_html, olx_cache_key
 
 
 AD = {
@@ -29,6 +29,20 @@ class OlxListingsTest(unittest.TestCase):
         self.assertEqual(cars[0]["KM"], "47.648 km")
         self.assertEqual(cars[0]["Ano"], "2022")
         self.assertEqual(cars[0]["Portal"], "OLX")
+
+    def test_reads_ad_description_and_properties(self):
+        html = (
+            '{"description":"Único dono, revisado.","properties":'
+            '[{"label":"Quilometragem","value":"47648"},{"label":"Ano","value":"2022"},'
+            '{"label":"Câmbio","value":"Manual"},{"label":"Combustível","value":"Flex"},'
+            '{"label":"Cor","value":"Branco"},{"label":"Portas","value":"4"},'
+            '{"label":"Final de placa","value":"7"},{"label":"Opcionais","value":"Ar, direção"}]}'
+        )
+        details = details_from_olx_html(html)
+        self.assertIn("Único dono", details["descricao"])
+        self.assertEqual(details["propriedades"]["Cor"], "Branco")
+        self.assertEqual(details["propriedades"]["Final de placa"], "7")
+        self.assertEqual(details["propriedades"]["Opcionais"], "Ar, direção")
 
     def test_cache_key_matches_the_worker(self):
         self.assertEqual(

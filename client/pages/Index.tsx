@@ -23,7 +23,7 @@ import {
   generateMockData,
   type CarData,
 } from "@/lib/excel-utils";
-import { inferFromName, withBlankFirst } from "@/lib/car-facts";
+import { applyOlxDetail, inferFromName, withBlankFirst } from "@/lib/car-facts";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -228,7 +228,9 @@ export default function Index() {
     [originalImportedData],
   );
   const [olxLive, setOlxLive] = React.useState(false);
+  const olxLiveRef = React.useRef(false);
   const [olxPcOnline, setOlxPcOnline] = React.useState<boolean | null>(null);
+  const [detailStatus, setDetailStatus] = React.useState<string | null>(null);
   const [isLoading, setIsLoading] = React.useState(false);
   const [searchReport, setSearchReport] = React.useState<{
     live: boolean;
@@ -357,7 +359,7 @@ export default function Index() {
       manualCaptcha: filters.manualCaptcha,
       forbiddenWords: forbiddenWords,
       portals: selectedSites,
-      olxLive,
+      olxLive: olxLiveRef.current,
       zenrowsApiKey:
         zenrowsKey && zenrowsKey.trim() ? zenrowsKey.trim() : undefined,
     };
@@ -1073,6 +1075,37 @@ export default function Index() {
     });
   };
 
+  const loadOlxDetails = async (cars: CarData[], captureDetails: boolean) => {
+    if (!captureDetails) return;
+    const targets = cars.filter((car) => car.portal === "OLX" && car.link.includes("olx.com.br")).slice(0, 24);
+    if (!targets.length) return;
+    if (!olxLiveRef.current) {
+      setDetailStatus("Detalhes da OLX indisponíveis: marque OLX ao vivo com o PC ligado.");
+      return;
+    }
+    setDetailStatus("Buscando a descrição e os dados de cada anúncio OLX no PC...");
+    for (const car of targets) {
+      try {
+        const response = await fetch(getApiUrl("/api/olx-detail"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: car.link }),
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          setDetailStatus(payload.message || "Detalhes da OLX indisponíveis.");
+          if (response.status === 503 || response.status === 409) return;
+          continue;
+        }
+        setListingsWithMeta((prev) => prev.map((item) => (item.id === car.id ? applyOlxDetail(item, payload) : item)));
+      } catch {
+        setDetailStatus("Detalhes da OLX indisponíveis: o PC não respondeu.");
+        return;
+      }
+    }
+    setDetailStatus("Descrições e detalhes da OLX carregados.");
+  };
+
   const handleSearch = async () => {
     // Validate portal requirements first
     const validation = validatePortalRequirements();
@@ -1139,6 +1172,7 @@ export default function Index() {
     setListingsWithMeta([]);
     setStreamLogs([]);
     setSearchReport(null);
+    setDetailStatus(null);
     setSessionId(null);
 
     if (!preferWorker) {
@@ -1268,6 +1302,7 @@ export default function Index() {
         setListingsWithMeta(sorted);
         setLoadingStats({ carsFound: sorted.length, isCollecting: false, startTime: null });
         setStreamLogs((s) => [...s, `✨ Busca concluída! ${sorted.length} carros encontrados após filtros.`]);
+        void loadOlxDetails(sorted, Boolean(filters.captureDetails));
       } catch (e: any) {
         // Don't show error if request was aborted by user
         if (e.name !== 'AbortError') {
@@ -1464,6 +1499,7 @@ export default function Index() {
         const sorted = sortCarListings(filtered, sortBy, sortDirection);
         setListingsWithMeta(sorted);
         setStreamLogs((s) => [...s, `✨ Busca concluída! ${sorted.length} carros encontrados após filtros.`]);
+        void loadOlxDetails(sorted, Boolean(filters.captureDetails));
       } catch (e: any) {
         setImportError("Falha ao executar scraping");
         setStreamLogs((s) => [...s, `❌ Falha ao executar scraping: ${e.message}`]);
@@ -2253,9 +2289,11 @@ export default function Index() {
                   <label className="flex items-start gap-2 text-sm">
                     <input
                       type="checkbox"
+                      data-testid="olx-live"
                       checked={olxLive}
                       onChange={(event) => {
                         const enabled = event.target.checked;
+                        olxLiveRef.current = enabled;
                         setOlxLive(enabled);
                         if (enabled && selectedSites.length > 0 && !selectedSites.includes("OLX")) {
                           setSelectedSites((sites) => Array.from(new Set([...sites, "OLX"])));
@@ -2981,9 +3019,11 @@ export default function Index() {
                     <label className="flex items-start gap-2 text-sm">
                       <input
                         type="checkbox"
+                        data-testid="olx-live-mobile"
                         checked={olxLive}
                         onChange={(event) => {
                           const enabled = event.target.checked;
+                          olxLiveRef.current = enabled;
                           setOlxLive(enabled);
                           if (enabled && selectedSites.length > 0 && !selectedSites.includes("OLX")) {
                             setSelectedSites((sites) => Array.from(new Set([...sites, "OLX"])));
@@ -3220,7 +3260,7 @@ export default function Index() {
                     className={source.live ? "text-xs text-slate-500" : "rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900"}
                   >
                     {source.live
-                      ? `${source.portal} · ao vivo · coletado ${formatCollectedAt(source.scrapedAt)} · ${source.count}${source.totalOnSource ? ` de ${source.totalOnSource}` : ""}`
+                      ? `${source.portal} · ao vivo agora · ${formatCollectedAt(source.scrapedAt)} · ${source.count}${source.totalOnSource ? ` de ${source.totalOnSource}` : ""}`
                       : source.source === "olx-cache"
                         ? `${source.portal} · coletado ${formatCollectedAt(source.scrapedAt)} · ${source.count} anúncios. Não é uma busca ao vivo.`
                         : `${source.portal} · ${source.note || "não é uma busca ao vivo"}${source.scrapedAt ? ` · consultado ${formatCollectedAt(source.scrapedAt)}` : ""}`}
@@ -3228,6 +3268,11 @@ export default function Index() {
                 ))}
               </div>
             ) : null}
+            {detailStatus && (
+              <p data-testid="detail-status" className="mb-4 text-sm text-slate-600">
+                {detailStatus}
+              </p>
+            )}
 
             {/* Loading State with Tips */}
             {isLoading && displayedListings.length === 0 && (

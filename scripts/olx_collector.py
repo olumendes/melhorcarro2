@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -24,7 +25,7 @@ sys.path.insert(0, str(ROOT / "server" / "scraper"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from filter_urls import olx_location_suffix  # noqa: E402
-from olx_listings import listings_from_olx_html, olx_cache_key  # noqa: E402
+from olx_listings import details_from_olx_html, listings_from_olx_html, olx_cache_key  # noqa: E402
 
 try:
     from curl_cffi import requests as cffi_requests
@@ -58,11 +59,30 @@ def search_url(query: dict) -> str:
     return f"{base}?{urlencode(params)}" if params else base
 
 
+_fetch_lock = threading.Lock()
+_last_fetch = 0.0
+
+
 def fetch_html(url: str) -> tuple[int, str]:
+    global _last_fetch
     if cffi_requests is None:
-        raise SystemExit("Instale curl_cffi: py -3 -m pip install curl_cffi")
-    response = cffi_requests.get(url, impersonate="chrome131", timeout=40)
+        raise SystemExit("Instale curl_cffi: py -3.12 -m pip install curl_cffi")
+    with _fetch_lock:
+        wait = 1.2 - (time.time() - _last_fetch)
+        if _last_fetch and wait > 0:
+            time.sleep(wait)
+        response = cffi_requests.get(url, impersonate="chrome131", timeout=40)
+        _last_fetch = time.time()
     return response.status_code, response.text
+
+
+def detail_for_url(url: str) -> dict:
+    if "olx.com.br" not in url:
+        return {"error": "url"}
+    status, html = fetch_html(url)
+    if status != 200 or "sorry, you have been blocked" in html.lower():
+        return {"error": "blocked", "status": status}
+    return {"status": status, **details_from_olx_html(html)}
 
 
 def scrape_query(query: dict) -> dict:
@@ -137,8 +157,17 @@ def serve(config: dict, port: int) -> None:
             self.end_headers()
             self.wfile.write(body)
 
+        def _send(self, status: int, payload: dict) -> None:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_POST(self):  # noqa: N802
-            if self.path.split("?")[0] != "/olx":
+            path = self.path.split("?")[0]
+            if path not in ("/olx", "/olx/detail"):
                 self.send_error(404)
                 return
             header = self.headers.get("Authorization", "")
@@ -148,13 +177,12 @@ def serve(config: dict, port: int) -> None:
                 return
             length = int(self.headers.get("Content-Length") or 0)
             query = json.loads(self.rfile.read(length) or b"{}")
+            if path == "/olx/detail":
+                detail = detail_for_url(str(query.get("url") or ""))
+                self._send(200 if detail.get("descricao") or detail.get("propriedades") else 502, detail)
+                return
             result = scrape_query(query)
-            payload = json.dumps({"cars": result["cars"], "scrapedAt": result["scrapedAt"], "url": result["url"], "blocked": result["blocked"]}).encode("utf-8")
-            self.send_response(200 if result["cars"] else 502)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
+            self._send(200 if result["cars"] else 502, {"cars": result["cars"], "scrapedAt": result["scrapedAt"], "url": result["url"], "blocked": result["blocked"]})
 
         def log_message(self, fmt, *args):
             print(fmt % args)

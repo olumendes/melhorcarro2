@@ -164,6 +164,34 @@ def normalize_olx_ad(ad: dict) -> dict | None:
     }
 
 
+def _unescape_json_string(value: str) -> str:
+    try:
+        return json.loads(f'"{value}"')
+    except json.JSONDecodeError:
+        return value.replace("\\n", "\n").replace('\\"', '"')
+
+
+def details_from_olx_html(html: str) -> dict:
+    """Read the description and property list from an OLX ad page."""
+    text = html or ""
+    description = ""
+    for pattern in (r'"description"\s*:\s*"((?:\\.|[^"\\])*)"', r'\\"description\\"\s*:\s*\\"((?:\\\\.|[^"\\])*)\\"'):
+        match = re.search(pattern, text)
+        if match:
+            description = _unescape_json_string(match.group(1))
+            break
+    description = re.sub(r"<[^>]+>", " ", description)
+    description = re.sub(r"\s+", " ", description).strip()
+    properties: dict[str, str] = {}
+    for label, value in re.findall(r'"label"\s*:\s*"((?:\\.|[^"\\])*)"\s*,\s*"value"\s*:\s*"((?:\\.|[^"\\])*)"', text):
+        properties[_unescape_json_string(label)] = _unescape_json_string(value)
+    if not properties:
+        for label, value in re.findall(r'\\"label\\"\s*:\s*\\"((?:\\\\.|[^"\\])*)\\"\s*,\s*\\"value\\"\s*:\s*\\"((?:\\\\.|[^"\\])*)\\"', text):
+            properties[_unescape_json_string(label)] = _unescape_json_string(value)
+    images = list(dict.fromkeys(re.findall(r"https://img\.olx\.com\.br/images/[^\s\"'\\]+\.jpg", text)))[:8]
+    return {"descricao": description[:4000], "propriedades": properties, "imagens": images}
+
+
 def listings_from_olx_html(html: str) -> list[dict]:
     cars = []
     seen = set()
