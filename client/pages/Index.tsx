@@ -3146,7 +3146,9 @@ export default function Index() {
                   >
                     {source.live
                       ? `${source.portal} · ao vivo · coletado ${formatCollectedAt(source.scrapedAt)} · ${source.count}${source.totalOnSource ? ` de ${source.totalOnSource}` : ""}`
-                      : `${source.portal} · ${source.note || "não é uma busca ao vivo"}${source.scrapedAt ? ` · consultado ${formatCollectedAt(source.scrapedAt)}` : ""}`}
+                      : source.source === "olx-cache"
+                        ? `${source.portal} · coletado ${formatCollectedAt(source.scrapedAt)} · ${source.count} anúncios. Não é uma busca ao vivo.`
+                        : `${source.portal} · ${source.note || "não é uma busca ao vivo"}${source.scrapedAt ? ` · consultado ${formatCollectedAt(source.scrapedAt)}` : ""}`}
                   </p>
                 ))}
               </div>

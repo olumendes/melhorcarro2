@@ -8,7 +8,6 @@
 
 const ALL_PORTALS = ["OLX", "Webmotors", "Mercado Livre", "Localiza", "Unidas", "Seminovos"];
 const BLOCKED_PROBES = {
-  OLX: "https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/estado-mg/belo-horizonte-e-regiao",
   Localiza: "https://seminovos.localiza.com/",
   Seminovos: "https://www.seminovos.com.br/",
 };
@@ -227,7 +226,7 @@ export function combineSources(attempts, snapshot) {
     const found = attempt.cars || [];
     sources.push({
       portal: attempt.portal,
-      live: Boolean(attempt.ok),
+      live: attempt.live === undefined ? Boolean(attempt.ok) : Boolean(attempt.live),
       source: attempt.source,
       scrapedAt: attempt.scrapedAt,
       catalogAt: attempt.catalogAt || "",
@@ -460,6 +459,190 @@ async function fetchMercadoLivre(filters, env) {
   };
 }
 
+export function olxCacheKey(filters) {
+  let city = slugify(filters.cidade || "belo-horizonte");
+  if (city === "bh") city = "belo-horizonte";
+  const marca = slugify(filters.marca || "");
+  const modelo = slugify(filters.modelo || "");
+  const precoMin = looseInt(filters.precoMin || filters.preco_min) || "";
+  const precoMax = looseInt(filters.precoMax || filters.preco_max) || "";
+  const kmMax = looseInt(filters.kmMax || filters.km_max) || "";
+  return ["olx", city, marca, modelo, precoMin, precoMax, kmMax].join(":");
+}
+
+function sameSecret(expected, got) {
+  const left = String(expected || "");
+  const right = String(got || "");
+  if (!left || left.length !== right.length) return false;
+  let diff = 0;
+  for (let index = 0; index < left.length; index += 1) diff |= left.charCodeAt(index) ^ right.charCodeAt(index);
+  return diff === 0;
+}
+
+function ingestToken(request, body) {
+  const header = request.headers.get("authorization") || "";
+  if (header.toLowerCase().startsWith("bearer ")) return header.slice(7).trim();
+  return String(body?.token || "");
+}
+
+function sanitizeOlxCar(car) {
+  const nome = String(car?.["Nome do Carro"] || car?.nome || "").trim();
+  const link = String(car?.Link || car?.link || "").trim();
+  if (!nome || !link.includes("olx.com.br")) return null;
+  return {
+    "Nome do Carro": nome.slice(0, 180),
+    Valor: String(car.Valor || car.valor || "").slice(0, 40),
+    KM: String(car.KM || car.km || "").slice(0, 40),
+    Localização: String(car["Localização"] || car.localizacao || "").slice(0, 80),
+    Imagem: String(car.Imagem || car.imagem || "").slice(0, 400),
+    Link: link.split("?")[0].slice(0, 400),
+    Portal: "OLX",
+    Ano: String(car.Ano || car.ano || "").slice(0, 4),
+    Câmbio: String(car["Câmbio"] || car.cambio || "").slice(0, 40),
+    Combustível: String(car["Combustível"] || car.combustivel || "").slice(0, 40),
+  };
+}
+
+async function readOlxCache(env, filters) {
+  if (!env?.OLX_CACHE) return null;
+  const exact = olxCacheKey(filters);
+  const broad = olxCacheKey({ ...filters, precoMin: "", precoMax: "", preco_min: "", preco_max: "", kmMax: "", km_max: "" });
+  const keys = exact === broad ? [exact] : [exact, broad];
+  for (const key of keys) {
+    const raw = await env.OLX_CACHE.get(key);
+    if (!raw) continue;
+    try {
+      const saved = JSON.parse(raw);
+      const cars = (saved.cars || []).filter((car) => carMatches(car, filters));
+      if (!cars.length) continue;
+      return { ...saved, cars, key };
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+async function fetchOlxTunnel(env, filters) {
+  const base = String(env?.OLX_TUNNEL_URL || "").trim().replace(/\/$/, "");
+  if (!base) return null;
+  const response = await fetch(`${base}/olx`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${env.OLX_INGEST_TOKEN || ""}`,
+    },
+    body: JSON.stringify({
+      cidade: filters.cidade,
+      cidadeUf: filters.cidadeUf,
+      marca: filters.marca,
+      modelo: filters.modelo,
+      precoMin: filters.precoMin,
+      precoMax: filters.precoMax,
+      kmMax: filters.kmMax,
+    }),
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!response.ok) return null;
+  const payload = await response.json();
+  const cars = (payload.cars || []).map(sanitizeOlxCar).filter(Boolean).filter((car) => carMatches(car, filters));
+  if (!cars.length) return null;
+  return {
+    portal: "OLX",
+    ok: true,
+    live: true,
+    source: "olx",
+    scrapedAt: payload.scrapedAt || new Date().toISOString(),
+    catalogAt: payload.scrapedAt || "",
+    cars,
+    total: cars.length,
+    note: "",
+  };
+}
+
+async function fetchOlx(filters, env) {
+  const scrapedAt = new Date().toISOString();
+  try {
+    const live = await fetchOlxTunnel(env, filters);
+    if (live) return live;
+  } catch {
+    // The home tunnel is optional. The cache below is the normal path.
+  }
+  const cached = await readOlxCache(env, filters);
+  if (cached) {
+    return {
+      portal: "OLX",
+      ok: true,
+      live: false,
+      source: "olx-cache",
+      scrapedAt: cached.scrapedAt || scrapedAt,
+      catalogAt: cached.scrapedAt || "",
+      cars: cached.cars,
+      total: cached.cars.length,
+      note: "Coletado no seu PC. Não é uma busca ao vivo.",
+    };
+  }
+  return {
+    portal: "OLX",
+    ok: false,
+    live: false,
+    source: "blocked",
+    scrapedAt,
+    cars: [],
+    total: 0,
+    note: "A OLX bloqueia a nuvem gratuita. O cache ainda não tem esta busca: rode o coletor no PC.",
+  };
+}
+
+async function handleOlxIngest(request, env) {
+  if (!env?.OLX_CACHE) {
+    return Response.json({ error: "KV OLX_CACHE não está ligado a este projeto." }, { status: 500 });
+  }
+  const raw = await request.text();
+  if (raw.length > 1_500_000) {
+    return Response.json({ error: "Corpo grande demais." }, { status: 413 });
+  }
+  let body = {};
+  try {
+    body = raw ? JSON.parse(raw) : {};
+  } catch {
+    return Response.json({ error: "JSON inválido." }, { status: 400 });
+  }
+  if (!sameSecret(env.OLX_INGEST_TOKEN, ingestToken(request, body))) {
+    return Response.json({ error: "Token inválido." }, { status: 401 });
+  }
+  const searches = Array.isArray(body.searches) ? body.searches.slice(0, 40) : body.query ? [body] : [];
+  const saved = [];
+  for (const search of searches) {
+    const query = search.query || {};
+    const cars = (search.cars || []).map(sanitizeOlxCar).filter(Boolean).slice(0, 80);
+    if (!cars.length) continue;
+    const key = olxCacheKey(query);
+    const record = {
+      scrapedAt: search.scrapedAt || new Date().toISOString(),
+      query: {
+        cidade: query.cidade || "",
+        cidadeUf: query.cidadeUf || "",
+        marca: query.marca || "",
+        modelo: query.modelo || "",
+        precoMin: query.precoMin || "",
+        precoMax: query.precoMax || "",
+        kmMax: query.kmMax || "",
+      },
+      url: String(search.url || "").slice(0, 400),
+      cars,
+    };
+    await env.OLX_CACHE.put(key, JSON.stringify(record));
+    saved.push({ key, count: cars.length, scrapedAt: record.scrapedAt });
+  }
+  if (saved.length) {
+    const previous = JSON.parse((await env.OLX_CACHE.get("olx:index")) || "[]");
+    const index = [...saved.map((item) => ({ ...item, at: item.scrapedAt })), ...previous.filter((item) => !saved.some((next) => next.key === item.key))].slice(0, 80);
+    await env.OLX_CACHE.put("olx:index", JSON.stringify(index));
+  }
+  return Response.json({ success: true, saved }, { headers: { "cache-control": "no-store" } });
+}
+
 async function fetchBlockedPortal(portal) {
   const scrapedAt = new Date().toISOString();
   const url = BLOCKED_PROBES[portal];
@@ -574,6 +757,7 @@ async function handleScraping(request, env) {
     })));
   }
   if (wantsPortal(filters, "Mercado Livre")) jobs.push(fetchMercadoLivre(filters, env));
+  if (wantsPortal(filters, "OLX")) jobs.push(fetchOlx(filters, env));
   for (const portal of Object.keys(BLOCKED_PROBES)) {
     if (wantsPortal(filters, portal)) jobs.push(fetchBlockedPortal(portal));
   }
@@ -657,6 +841,7 @@ export default {
       return Response.json({
         message: "MelhorCarro na Cloudflare Pages",
         live_scraping: ["Webmotors", "Unidas"],
+        cached_scraping: ["OLX"],
         needs_token: ["Mercado Livre"],
         blocked_here: Object.keys(BLOCKED_PROBES),
         timestamp: new Date().toISOString(),
@@ -666,6 +851,7 @@ export default {
     if (url.pathname === "/api/scraping/stop" && request.method === "POST") {
       return Response.json({ success: true, message: "Nada em execução neste host." });
     }
+    if (url.pathname === "/api/olx-ingest" && request.method === "POST") return handleOlxIngest(request, env);
     if (url.pathname === "/api/scraping" && request.method === "POST") return handleScraping(request, env);
     if (url.pathname.startsWith("/api/")) {
       return Response.json({ error: "API endpoint not found" }, { status: 404 });

@@ -1,0 +1,156 @@
+"""Collect OLX listings from a residential connection and store them for the site.
+
+GitHub Actions and Cloudflare get HTTP 403 from OLX. This script uses curl_cffi
+with a Chrome TLS fingerprint, which works from a home IP. It waits between
+requests and posts the normalized ads to POST /api/olx-ingest.
+
+Setup on Windows is in olx-collect.bat.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "server" / "scraper"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from filter_urls import olx_location_suffix  # noqa: E402
+from olx_listings import listings_from_olx_html, olx_cache_key  # noqa: E402
+
+try:
+    from curl_cffi import requests as cffi_requests
+except ImportError:
+    cffi_requests = None
+
+
+def load_config() -> dict:
+    path = ROOT / "scripts" / "olx.config.json"
+    if not path.exists():
+        raise SystemExit("Crie scripts/olx.config.json a partir de scripts/olx.config.example.json")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def search_url(query: dict) -> str:
+    location = olx_location_suffix(query.get("cidade") or "", query.get("cidadeUf") or query.get("cidade_uf") or "")
+    params = {}
+    term = (query.get("modelo") or query.get("marca") or query.get("q") or "").strip()
+    if term:
+        params["q"] = term
+    if query.get("precoMin"):
+        params["ps"] = str(query["precoMin"])
+    if query.get("precoMax"):
+        params["pe"] = str(query["precoMax"])
+    if query.get("kmMax"):
+        params["me"] = str(query["kmMax"])
+    page = int(query.get("page") or 1)
+    if page > 1:
+        params["o"] = str(page)
+    base = f"https://www.olx.com.br/autos-e-pecas/carros-vans-e-utilitarios/{location}"
+    return f"{base}?{urlencode(params)}" if params else base
+
+
+def fetch_html(url: str) -> tuple[int, str]:
+    if cffi_requests is None:
+        raise SystemExit("Instale curl_cffi: py -3 -m pip install curl_cffi")
+    response = cffi_requests.get(url, impersonate="chrome131", timeout=40)
+    return response.status_code, response.text
+
+
+def scrape_query(query: dict) -> dict:
+    url = search_url(query)
+    status, html = fetch_html(url)
+    scraped_at = datetime.now(timezone.utc).isoformat()
+    if status != 200 or "sorry, you have been blocked" in html.lower():
+        return {"query": query, "url": url, "status": status, "cars": [], "scrapedAt": scraped_at, "blocked": True}
+    cars = listings_from_olx_html(html)
+    return {"query": query, "url": url, "status": status, "cars": cars, "scrapedAt": scraped_at, "blocked": False, "key": olx_cache_key(query)}
+
+
+def post_ingest(config: dict, searches: list[dict]) -> dict:
+    body = json.dumps({"searches": searches}).encode("utf-8")
+    request = Request(
+        config["ingestUrl"],
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {config['token']}",
+        },
+        method="POST",
+    )
+    with urlopen(request, timeout=60) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def collect(config: dict) -> int:
+    searches_path = ROOT / config.get("searchesFile", "scripts/olx-searches.json")
+    queries = json.loads(searches_path.read_text(encoding="utf-8"))
+    pause = float(config.get("pauseSeconds") or 2)
+    ready = []
+    for index, query in enumerate(queries):
+        if index:
+            time.sleep(pause)
+        result = scrape_query(query)
+        print(json.dumps({"url": result["url"], "status": result["status"], "cars": len(result["cars"]), "blocked": result["blocked"]}, ensure_ascii=False))
+        if result["cars"]:
+            ready.append(result)
+    if not ready:
+        print("Nenhum anúncio novo. O cache anterior foi mantido.")
+        return 1
+    saved = post_ingest(config, ready)
+    print(json.dumps(saved, ensure_ascii=False))
+    return 0
+
+
+def serve(config: dict, port: int) -> None:
+    token = config["token"]
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            if self.path.split("?")[0] != "/olx":
+                self.send_error(404)
+                return
+            header = self.headers.get("Authorization", "")
+            got = header[7:].strip() if header.lower().startswith("bearer ") else ""
+            if got != token:
+                self.send_error(401)
+                return
+            length = int(self.headers.get("Content-Length") or 0)
+            query = json.loads(self.rfile.read(length) or b"{}")
+            result = scrape_query(query)
+            payload = json.dumps({"cars": result["cars"], "scrapedAt": result["scrapedAt"], "url": result["url"], "blocked": result["blocked"]}).encode("utf-8")
+            self.send_response(200 if result["cars"] else 502)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, fmt, *args):
+            print(fmt % args)
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    print(f"OLX ao vivo em http://127.0.0.1:{port}/olx")
+    server.serve_forever()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--serve", type=int, metavar="PORT", help="responde buscas ao vivo para o túnel")
+    args = parser.parse_args()
+    config = load_config()
+    if args.serve:
+        serve(config, args.serve)
+        return
+    raise SystemExit(collect(config))
+
+
+if __name__ == "__main__":
+    main()

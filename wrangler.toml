@@ -8,3 +8,8 @@
 name = "melhorcarro2"
 pages_build_output_dir = "dist/spa"
 compatibility_date = "2025-09-10"
+
+# Free KV filled by the home collector. The id is account-specific.
+[[kv_namespaces]]
+binding = "OLX_CACHE"
+id = "10ff5136dac44b56bbf8c87b34ab335d"

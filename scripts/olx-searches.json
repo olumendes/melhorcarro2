@@ -1,0 +1,10 @@
+[
+  { "cidade": "belo-horizonte", "cidadeUf": "mg-belo-horizonte" },
+  { "cidade": "belo-horizonte", "cidadeUf": "mg-belo-horizonte", "marca": "hyundai", "modelo": "hb20" },
+  { "cidade": "belo-horizonte", "cidadeUf": "mg-belo-horizonte", "marca": "chevrolet", "modelo": "onix" },
+  { "cidade": "belo-horizonte", "cidadeUf": "mg-belo-horizonte", "marca": "volkswagen", "modelo": "gol" },
+  { "cidade": "belo-horizonte", "cidadeUf": "mg-belo-horizonte", "marca": "honda", "modelo": "civic" },
+  { "cidade": "belo-horizonte", "cidadeUf": "mg-belo-horizonte", "marca": "toyota", "modelo": "corolla" },
+  { "cidade": "belo-horizonte", "cidadeUf": "mg-belo-horizonte", "marca": "jeep", "modelo": "compass" },
+  { "cidade": "sao-paulo", "cidadeUf": "sp-sao-paulo", "marca": "chevrolet", "modelo": "onix" }
+]

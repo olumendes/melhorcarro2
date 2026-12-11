@@ -141,6 +141,12 @@ describe("hosted Webmotors extraction", () => {
     expect(combined.cars).toHaveLength(1);
     expect(combined.sources.map((source) => source.portal)).toEqual(["Unidas", "OLX"]);
     expect(combined.sources[1].live).toBe(false);
+    const cached = combineSources([
+      { portal: "OLX", ok: true, live: false, source: "olx-cache", scrapedAt: "2026-12-11T11:00:00.000Z", cars: [{ nome: "HB20" }], total: 1, note: "cache" },
+    ], [{ nome: "antigo" }]);
+    expect(cached.live).toBe(false);
+    expect(cached.cars).toEqual([{ nome: "HB20" }]);
+    expect(cached.sources[0].source).toBe("olx-cache");
   });
 
   it("parses Brazilian prices", () => {
