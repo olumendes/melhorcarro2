@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   carMatches,
+  factsFromCarName,
+  webmotorsSlicePlan,
   combineSources,
   doorsFromWebmotorsUrl,
   formatBrl,
@@ -150,6 +152,20 @@ describe("hosted Webmotors extraction", () => {
     expect(cached.sources[0].source).toBe("olx-cache");
     expect(mercadoLivreErrorNote("o token client_credentials", 403, '{"message":"unauthorized_application","error":"unauthorized","status":403}')).toContain("HTTP 403");
     expect(mercadoLivreErrorNote("o token client_credentials", 403, '{"message":"unauthorized_application","error":"unauthorized","status":403}')).toContain("unauthorized_application");
+  });
+
+  it("splits a Webmotors page that is only the first slice of the catalog", () => {
+    const slices = webmotorsSlicePlan({ anoMin: 2019, anoMax: 2023, precoMin: 0, precoMax: 80000 }, { total: 48, count: 24 });
+    expect(slices).toEqual([
+      { anoMin: 2019, anoMax: 2023, precoMin: 0, precoMax: 40000 },
+      { anoMin: 2019, anoMax: 2023, precoMin: 40001, precoMax: 80000 },
+    ]);
+    expect(webmotorsSlicePlan({ anoMin: 2019, anoMax: 2023, precoMin: 0, precoMax: 80000 }, { total: 16, count: 16 })).toEqual([]);
+    expect(factsFromCarName("HYUNDAI HB20 1.0 12V FLEX VISION MANUAL")).toMatchObject({
+      cambio: "Manual",
+      combustivel: "Flex",
+      motor: "1.0",
+    });
   });
 
   it("parses Brazilian prices", () => {

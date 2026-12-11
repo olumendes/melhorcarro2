@@ -75,19 +75,31 @@ def scrape_query(query: dict) -> dict:
     return {"query": query, "url": url, "status": status, "cars": cars, "scrapedAt": scraped_at, "blocked": False, "key": olx_cache_key(query)}
 
 
-def post_ingest(config: dict, searches: list[dict]) -> dict:
-    body = json.dumps({"searches": searches}).encode("utf-8")
+CHROME_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+
+def post_json(config: dict, payload: dict) -> dict:
+    body = json.dumps(payload).encode("utf-8")
     request = Request(
         config["ingestUrl"],
         data=body,
         headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {config['token']}",
+            "User-Agent": CHROME_UA,
         },
         method="POST",
     )
     with urlopen(request, timeout=60) as response:
         return json.loads(response.read().decode("utf-8"))
+
+
+def post_ingest(config: dict, searches: list[dict]) -> dict:
+    return post_json(config, {"searches": searches})
+
+
+def register_tunnel(config: dict, tunnel_url: str) -> dict:
+    return post_json(config, {"tunnelUrl": tunnel_url.rstrip("/")})
 
 
 def collect(config: dict) -> int:
@@ -114,6 +126,17 @@ def serve(config: dict, port: int) -> None:
     token = config["token"]
 
     class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            if self.path.split("?")[0] != "/health":
+                self.send_error(404)
+                return
+            body = b'{"ok":true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_POST(self):  # noqa: N802
             if self.path.split("?")[0] != "/olx":
                 self.send_error(404)
@@ -144,8 +167,12 @@ def serve(config: dict, port: int) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--serve", type=int, metavar="PORT", help="responde buscas ao vivo para o túnel")
+    parser.add_argument("--register-tunnel", metavar="URL", help="grava a URL atual do túnel no site")
     args = parser.parse_args()
     config = load_config()
+    if args.register_tunnel:
+        print(json.dumps(register_tunnel(config, args.register_tunnel), ensure_ascii=False))
+        return
     if args.serve:
         serve(config, args.serve)
         return

@@ -23,6 +23,7 @@ import {
   generateMockData,
   type CarData,
 } from "@/lib/excel-utils";
+import { inferFromName, withBlankFirst } from "@/lib/car-facts";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -223,16 +224,11 @@ export default function Index() {
     CarData[]
   >([]);
   const colorOptions = React.useMemo(
-    () =>
-      Array.from(
-        new Set(
-          [...COR_OPTIONS, ...originalImportedData.map((car) => car.cor || "")].filter(
-            Boolean,
-          ),
-        ),
-      ),
+    () => withBlankFirst([...COR_OPTIONS, ...originalImportedData.map((car) => car.cor || "")]),
     [originalImportedData],
   );
+  const [olxLive, setOlxLive] = React.useState(false);
+  const [olxPcOnline, setOlxPcOnline] = React.useState<boolean | null>(null);
   const [isLoading, setIsLoading] = React.useState(false);
   const [searchReport, setSearchReport] = React.useState<{
     live: boolean;
@@ -361,6 +357,7 @@ export default function Index() {
       manualCaptcha: filters.manualCaptcha,
       forbiddenWords: forbiddenWords,
       portals: selectedSites,
+      olxLive,
       zenrowsApiKey:
         zenrowsKey && zenrowsKey.trim() ? zenrowsKey.trim() : undefined,
     };
@@ -869,8 +866,36 @@ export default function Index() {
     });
   }
 
+  React.useEffect(() => {
+    if (!olxLive) return;
+    let cancelled = false;
+    const load = () => {
+      fetch(getApiUrl("/api/olx-status"))
+        .then((response) => response.json())
+        .then((payload) => {
+          if (!cancelled) setOlxPcOnline(Boolean(payload?.online));
+        })
+        .catch(() => {
+          if (!cancelled) setOlxPcOnline(false);
+        });
+    };
+    load();
+    const timer = window.setInterval(load, 20000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [olxLive]);
+
   const filterImportedData = (data: CarData[]) => {
-    return data.filter((car) => {
+    return data.filter((input) => {
+      const inferred = inferFromName(input.nome);
+      const car = {
+        ...input,
+        combustivel: input.combustivel || inferred.combustivel,
+        transmissao: input.transmissao || input.cambio || inferred.transmissao,
+        motor: input.motor || inferred.motor,
+      };
       // Forbidden words
       if (hasForbidden(car)) return false;
 
@@ -2225,6 +2250,31 @@ export default function Index() {
                       💡 Localiza e Unidas requerem Preço Mínimo ≥ R$ 50.000
                     </div>
                   )}
+                  <label className="flex items-start gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={olxLive}
+                      onChange={(event) => {
+                        const enabled = event.target.checked;
+                        setOlxLive(enabled);
+                        if (enabled && selectedSites.length > 0 && !selectedSites.includes("OLX")) {
+                          setSelectedSites((sites) => Array.from(new Set([...sites, "OLX"])));
+                        }
+                      }}
+                    />
+                    <span>
+                      OLX ao vivo
+                      <span className="block text-xs text-slate-500">
+                        {olxLive
+                          ? olxPcOnline
+                            ? "PC ligado. A próxima busca consulta a OLX agora."
+                            : olxPcOnline === false
+                              ? "PC offline. A busca usa o cache, com o horário da coleta."
+                              : "Verificando o PC..."
+                          : "Desligado: usa o cache coletado no PC."}
+                      </span>
+                    </span>
+                  </label>
                 </div>
 
                 <div
@@ -2928,6 +2978,31 @@ export default function Index() {
                         💡 Localiza e Unidas requerem Preço Mínimo ≥ R$ 50.000
                       </div>
                     )}
+                    <label className="flex items-start gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        checked={olxLive}
+                        onChange={(event) => {
+                          const enabled = event.target.checked;
+                          setOlxLive(enabled);
+                          if (enabled && selectedSites.length > 0 && !selectedSites.includes("OLX")) {
+                            setSelectedSites((sites) => Array.from(new Set([...sites, "OLX"])));
+                          }
+                        }}
+                      />
+                      <span>
+                        OLX ao vivo
+                        <span className="block text-xs text-slate-500">
+                          {olxLive
+                            ? olxPcOnline
+                              ? "PC ligado. A próxima busca consulta a OLX agora."
+                              : olxPcOnline === false
+                                ? "PC offline. A busca usa o cache, com o horário da coleta."
+                                : "Verificando o PC..."
+                            : "Desligado: usa o cache coletado no PC."}
+                        </span>
+                      </span>
+                    </label>
                   </div>
 
                   <div className="space-y-3">

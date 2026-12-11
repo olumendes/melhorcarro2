@@ -25,3 +25,4 @@ dist-ssr
 
 .config/
 scripts/olx.config.json
+scripts/olx-tunnel.log

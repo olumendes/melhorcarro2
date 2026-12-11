@@ -125,6 +125,7 @@ export function listingsFromWebmotorsHtml(html, cidade) {
     if (!nome || !link || seen.has(link)) continue;
     seen.add(link);
     const images = item.image || [];
+    const facts = factsFromCarName(nome);
     cars.push({
       "Nome do Carro": nome,
       Valor: formatBrl(offers.price),
@@ -135,6 +136,9 @@ export function listingsFromWebmotorsHtml(html, cidade) {
       Portal: "Webmotors",
       Ano: yearFromWebmotorsUrl(link),
       Portas: doorsFromWebmotorsUrl(link),
+      Câmbio: facts.cambio,
+      Combustível: facts.combustivel,
+      Motor: facts.motor,
     });
   }
   return cars;
@@ -150,6 +154,45 @@ export function webmotorsPageFromHtml(html, cidade) {
     catalogAt: typeof pageProps.date === "string" ? pageProps.date : "",
     total: looseInt(pageProps.count),
   };
+}
+
+export function factsFromCarName(nome) {
+  const text = String(nome || "").toUpperCase();
+  let cambio = "";
+  if (/\bCVT\b/.test(text)) cambio = "CVT";
+  else if (/AUTOM[ÁA]TICO|\bAUTOMATICO\b|TIPTRONIC/.test(text)) cambio = "Automático";
+  else if (/\bMANUAL\b|\bMEC\b/.test(text)) cambio = "Manual";
+  let combustivel = "";
+  if (/\bFLEX\b/.test(text)) combustivel = "Flex";
+  else if (/\bDIESEL\b/.test(text)) combustivel = "Diesel";
+  else if (/\bGASOLINA\b/.test(text)) combustivel = "Gasolina";
+  else if (/EL[ÉE]TRICO/.test(text)) combustivel = "Elétrico";
+  else if (/H[ÍI]BRIDO|\bHYBRID\b/.test(text)) combustivel = "Híbrido";
+  const motor = (text.match(/\b(\d\.\d)\b/) || [])[1] || "";
+  return { cambio, combustivel, motor };
+}
+
+export function webmotorsSlicePlan(bounds, page) {
+  const count = page?.count || 0;
+  const total = page?.total || 0;
+  if (!count || count >= total) return [];
+  const precoMin = bounds.precoMin || 0;
+  const precoMax = bounds.precoMax || 400000;
+  if (precoMax - precoMin > 2000) {
+    const mid = Math.floor((precoMin + precoMax) / 2);
+    return [
+      { ...bounds, precoMin, precoMax: mid },
+      { ...bounds, precoMin: mid + 1, precoMax },
+    ];
+  }
+  if ((bounds.anoMax || 0) - (bounds.anoMin || 0) >= 1) {
+    const mid = Math.floor((bounds.anoMin + bounds.anoMax) / 2);
+    return [
+      { ...bounds, anoMax: mid },
+      { ...bounds, anoMin: mid + 1 },
+    ];
+  }
+  return [];
 }
 
 export function formatKm(value) {
@@ -176,6 +219,10 @@ export function unidasCarsFromPayload(payload) {
         Link: `https://seminovos.unidas.com.br/veiculo/${slug}`,
         Portal: "Unidas",
         Ano: String(row.anoModelo || row.anoFabricacao || ""),
+        ...(() => {
+          const facts = factsFromCarName(nome);
+          return { Câmbio: facts.cambio, Combustível: facts.combustivel, Motor: facts.motor };
+        })(),
       };
     })
     .filter(Boolean);
@@ -305,40 +352,86 @@ function wantsPortal(filters, portal) {
   return requestedPortals(filters).includes(portal);
 }
 
-async function fetchWebmotors(filters) {
+function webmotorsBounds(filters) {
+  const now = new Date().getFullYear();
+  return {
+    anoMin: looseInt(filters.anoMin || filters.ano_min) || 2014,
+    anoMax: looseInt(filters.anoMax || filters.ano_max) || now,
+    precoMin: looseInt(filters.precoMin || filters.preco_min) || 0,
+    precoMax: looseInt(filters.precoMax || filters.preco_max) || 0,
+  };
+}
+
+function filtersWithBounds(filters, bounds) {
+  return {
+    ...filters,
+    anoMin: String(bounds.anoMin || ""),
+    anoMax: String(bounds.anoMax || ""),
+    precoMin: bounds.precoMin ? String(bounds.precoMin) : "",
+    precoMax: bounds.precoMax ? String(bounds.precoMax) : "",
+  };
+}
+
+async function fetchWebmotorsPage(filters) {
   const url = webmotorsSearchUrl(filters, 1);
-  const logs = ["Webmotors: consultando o catálogo agora."];
   const response = await fetch(url, {
     cache: "no-store",
     headers: {
       "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
+      Accept: "text/html",
       "Accept-Language": "pt-BR,pt;q=0.9",
       "Cache-Control": "no-cache",
     },
   });
-  if (!response.ok) {
-    logs.push(`Webmotors respondeu ${response.status}.`);
-    return { ok: false, cars: [], logs, catalogAt: "", total: 0 };
-  }
+  if (!response.ok) return { ok: false, status: response.status, cars: [], total: 0, catalogAt: "" };
   const page = webmotorsPageFromHtml(await response.text(), filters.cidade || "Belo Horizonte");
-  if (!page.parsed) {
-    logs.push("Webmotors não devolveu o catálogo da página.");
-    return { ok: false, cars: [], logs, catalogAt: "", total: 0 };
-  }
-  const unique = [];
+  if (!page.parsed) return { ok: false, status: response.status, cars: [], total: 0, catalogAt: "" };
+  return { ok: true, status: response.status, cars: page.cars, total: page.total, catalogAt: page.catalogAt };
+}
+
+export async function fetchWebmotors(filters) {
+  const logs = ["Webmotors: consultando o catálogo agora."];
   const seen = new Set();
-  for (const car of page.cars) {
-    if (seen.has(car.Link) || !carMatches(car, filters)) continue;
-    seen.add(car.Link);
-    unique.push(car);
+  const cars = [];
+  const queue = [webmotorsBounds(filters)];
+  let fetches = 0;
+  let rootTotal = 0;
+  let catalogAt = "";
+  const maxFetches = 12;
+  while (queue.length && fetches < maxFetches) {
+    const bounds = queue.shift();
+    fetches += 1;
+    let page;
+    try {
+      page = await fetchWebmotorsPage(filtersWithBounds(filters, bounds));
+    } catch (error) {
+      logs.push(`Webmotors falhou: ${error instanceof Error ? error.message : "erro de rede"}.`);
+      if (fetches === 1) return { ok: false, cars: [], logs, catalogAt: "", total: 0 };
+      continue;
+    }
+    if (!page.ok) {
+      logs.push(`Webmotors respondeu ${page.status}.`);
+      if (fetches === 1) return { ok: false, cars: [], logs, catalogAt: "", total: 0 };
+      continue;
+    }
+    if (fetches === 1) {
+      rootTotal = page.total;
+      catalogAt = page.catalogAt;
+    }
+    for (const car of page.cars) {
+      if (seen.has(car.Link) || !carMatches(car, filters)) continue;
+      seen.add(car.Link);
+      cars.push(car);
+    }
+    const slices = webmotorsSlicePlan(bounds, { total: page.total, count: page.cars.length });
+    queue.push(...slices);
   }
-  const total = page.total || unique.length;
   logs.push(
-    page.catalogAt
-      ? `Webmotors gerou este catálogo em ${page.catalogAt}. ${total} anúncios no filtro, ${unique.length} na primeira página.`
-      : `Webmotors: ${unique.length} anúncios na primeira página.`,
+    catalogAt
+      ? `Webmotors gerou este catálogo em ${catalogAt}. ${rootTotal} anúncios no filtro, ${cars.length} coletados em ${fetches} consultas.`
+      : `Webmotors: ${cars.length} anúncios em ${fetches} consultas.`,
   );
-  return { ok: true, cars: unique, logs, catalogAt: page.catalogAt, total };
+  return { ok: true, cars, logs, catalogAt, total: rootTotal || cars.length };
 }
 
 const BROWSER_HEADERS = {
@@ -558,9 +651,21 @@ async function readOlxCache(env, filters) {
   return null;
 }
 
-async function fetchOlxTunnel(env, filters) {
-  const base = String(env?.OLX_TUNNEL_URL || "").trim().replace(/\/$/, "");
-  if (!base) return null;
+async function registeredTunnel(env) {
+  if (!env?.OLX_CACHE) return null;
+  const raw = await env.OLX_CACHE.get("olx:tunnel");
+  if (!raw) return null;
+  try {
+    const saved = JSON.parse(raw);
+    const at = Date.parse(saved.registeredAt || "");
+    if (!saved.url || !Number.isFinite(at) || Date.now() - at > 3 * 60 * 1000) return null;
+    return saved;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchOlxTunnel(base, env, filters) {
   const response = await fetch(`${base}/olx`, {
     method: "POST",
     headers: {
@@ -597,11 +702,20 @@ async function fetchOlxTunnel(env, filters) {
 
 async function fetchOlx(filters, env) {
   const scrapedAt = new Date().toISOString();
-  try {
-    const live = await fetchOlxTunnel(env, filters);
-    if (live) return live;
-  } catch {
-    // The home tunnel is optional. The cache below is the normal path.
+  let offline = "";
+  if (filters.olxLive) {
+    const tunnel = await registeredTunnel(env);
+    const base = tunnel?.url || String(env?.OLX_TUNNEL_URL || "").trim().replace(/\/$/, "");
+    if (!base) offline = "O PC da OLX está offline. ";
+    else {
+      try {
+        const live = await fetchOlxTunnel(base, env, filters);
+        if (live) return live;
+        offline = "O PC da OLX não devolveu anúncios. ";
+      } catch {
+        offline = "O PC da OLX está offline. ";
+      }
+    }
   }
   const cached = await readOlxCache(env, filters);
   if (cached) {
@@ -614,7 +728,7 @@ async function fetchOlx(filters, env) {
       catalogAt: cached.scrapedAt || "",
       cars: cached.cars,
       total: cached.cars.length,
-      note: "Coletado no seu PC. Não é uma busca ao vivo.",
+      note: `${offline}Coletado no seu PC. Não é uma busca ao vivo.`,
     };
   }
   return {
@@ -625,8 +739,21 @@ async function fetchOlx(filters, env) {
     scrapedAt,
     cars: [],
     total: 0,
-    note: "A OLX bloqueia a nuvem gratuita. O cache ainda não tem esta busca: rode o coletor no PC.",
+    note: filters.olxLive
+      ? `${offline}A OLX ao vivo precisa do coletor no PC, e o cache ainda não tem esta busca.`
+      : "Cache da OLX ainda não tem esta busca. Ligue 'OLX ao vivo' com o PC ligado, ou rode o coletor.",
   };
+}
+
+async function handleOlxStatus(env) {
+  const tunnel = await registeredTunnel(env);
+  if (!tunnel) return Response.json({ online: false }, { headers: { "cache-control": "no-store" } });
+  try {
+    const health = await fetch(`${tunnel.url}/health`, { signal: AbortSignal.timeout(4000) });
+    return Response.json({ online: health.ok, registeredAt: tunnel.registeredAt }, { headers: { "cache-control": "no-store" } });
+  } catch {
+    return Response.json({ online: false, registeredAt: tunnel.registeredAt }, { headers: { "cache-control": "no-store" } });
+  }
 }
 
 async function handleOlxIngest(request, env) {
@@ -645,6 +772,15 @@ async function handleOlxIngest(request, env) {
   }
   if (!sameSecret(env.OLX_INGEST_TOKEN, ingestToken(request, body))) {
     return Response.json({ error: "Token inválido." }, { status: 401 });
+  }
+  if (body.tunnelUrl) {
+    const url = String(body.tunnelUrl).trim().replace(/\/$/, "");
+    if (!/^https:\/\/[^\s@]+$/i.test(url)) {
+      return Response.json({ error: "URL do túnel inválida." }, { status: 400 });
+    }
+    const registeredAt = new Date().toISOString();
+    await env.OLX_CACHE.put("olx:tunnel", JSON.stringify({ url, registeredAt }));
+    return Response.json({ success: true, tunnel: true, registeredAt }, { headers: { "cache-control": "no-store" } });
   }
   const searches = Array.isArray(body.searches) ? body.searches.slice(0, 40) : body.query ? [body] : [];
   const saved = [];
@@ -886,6 +1022,7 @@ export default {
     if (url.pathname === "/api/scraping/stop" && request.method === "POST") {
       return Response.json({ success: true, message: "Nada em execução neste host." });
     }
+    if (url.pathname === "/api/olx-status" && request.method === "GET") return handleOlxStatus(env);
     if (url.pathname === "/api/olx-ingest" && request.method === "POST") return handleOlxIngest(request, env);
     if (url.pathname === "/api/scraping" && request.method === "POST") return handleScraping(request, env);
     if (url.pathname.startsWith("/api/")) {
