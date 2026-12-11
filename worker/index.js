@@ -405,35 +405,60 @@ export async function fetchUnidas(filters) {
 
 let mercadoLivreToken = { value: "", expiresAt: 0 };
 
+export function mercadoLivreErrorNote(stage, status, body) {
+  const text = String(body || "").replace(/\s+/g, " ").trim().slice(0, 500);
+  return `Mercado Livre recusou ${stage} (HTTP ${status}): ${text || "sem corpo"}`;
+}
+
 async function mercadoLivreAccessToken(env) {
   const clientId = env?.MERCADOLIBRE_CLIENT_ID || "";
   const clientSecret = env?.MERCADOLIBRE_CLIENT_SECRET || "";
-  if (!clientId || !clientSecret) return "";
-  if (mercadoLivreToken.value && mercadoLivreToken.expiresAt > Date.now() + 60_000) return mercadoLivreToken.value;
+  if (!clientId || !clientSecret) return { token: "", missing: true };
+  if (mercadoLivreToken.value && mercadoLivreToken.expiresAt > Date.now() + 60_000) return { token: mercadoLivreToken.value };
   const body = new URLSearchParams({ grant_type: "client_credentials", client_id: clientId, client_secret: clientSecret });
   const response = await fetch("https://api.mercadolibre.com/oauth/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
     body,
   });
-  if (!response.ok) return "";
-  const payload = await response.json();
-  mercadoLivreToken = { value: payload.access_token || "", expiresAt: Date.now() + Number(payload.expires_in || 0) * 1000 };
-  return mercadoLivreToken.value;
+  const text = await response.text();
+  if (!response.ok) return { token: "", status: response.status, body: text };
+  let payload = {};
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    return { token: "", status: response.status, body: text };
+  }
+  if (!payload.access_token) return { token: "", status: response.status, body: text };
+  mercadoLivreToken = { value: payload.access_token, expiresAt: Date.now() + Number(payload.expires_in || 0) * 1000 };
+  return { token: payload.access_token };
 }
 
 async function fetchMercadoLivre(filters, env) {
   const scrapedAt = new Date().toISOString();
-  const token = await mercadoLivreAccessToken(env);
-  if (!token) {
+  const auth = await mercadoLivreAccessToken(env);
+  if (auth.missing) {
     return {
       portal: "Mercado Livre",
       ok: false,
+      live: false,
       source: "needs_token",
       scrapedAt,
       cars: [],
       total: 0,
-      note: "A busca pública do Mercado Livre exige um aplicativo gratuito. Falta MERCADOLIBRE_CLIENT_ID e MERCADOLIBRE_CLIENT_SECRET.",
+      note: "Falta MERCADOLIBRE_CLIENT_ID ou MERCADOLIBRE_CLIENT_SECRET neste projeto.",
+    };
+  }
+  if (!auth.token) {
+    return {
+      portal: "Mercado Livre",
+      ok: false,
+      live: false,
+      source: "ml_error",
+      scrapedAt,
+      cars: [],
+      total: 0,
+      note: mercadoLivreErrorNote("o token client_credentials", auth.status, auth.body),
     };
   }
   const query = [filters.marca, filters.modelo, filters.cidade].filter(Boolean).join(" ") || "carros";
@@ -441,15 +466,25 @@ async function fetchMercadoLivre(filters, env) {
   url.searchParams.set("category", "MLB1744");
   url.searchParams.set("q", query);
   url.searchParams.set("limit", "24");
-  const response = await fetch(url, { cache: "no-store", headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } });
+  const response = await fetch(url, { cache: "no-store", headers: { Authorization: `Bearer ${auth.token}`, Accept: "application/json" } });
   if (!response.ok) {
-    return { portal: "Mercado Livre", ok: false, source: "blocked", scrapedAt, cars: [], total: 0, note: `Mercado Livre respondeu ${response.status}.` };
+    return {
+      portal: "Mercado Livre",
+      ok: false,
+      live: false,
+      source: "ml_error",
+      scrapedAt,
+      cars: [],
+      total: 0,
+      note: mercadoLivreErrorNote("a busca MLB1744", response.status, await response.text()),
+    };
   }
   const payload = await response.json();
   const cars = mercadoLivreCars(payload).filter((car) => carMatches(car, filters));
   return {
     portal: "Mercado Livre",
     ok: true,
+    live: true,
     source: "mercadolivre",
     scrapedAt,
     catalogAt: scrapedAt,

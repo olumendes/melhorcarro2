@@ -5,6 +5,7 @@ import {
   doorsFromWebmotorsUrl,
   formatBrl,
   listingsFromWebmotorsHtml,
+  mercadoLivreErrorNote,
   looseInt,
   mercadoLivreCars,
   searchOutcome,
@@ -147,6 +148,8 @@ describe("hosted Webmotors extraction", () => {
     expect(cached.live).toBe(false);
     expect(cached.cars).toEqual([{ nome: "HB20" }]);
     expect(cached.sources[0].source).toBe("olx-cache");
+    expect(mercadoLivreErrorNote("o token client_credentials", 403, '{"message":"unauthorized_application","error":"unauthorized","status":403}')).toContain("HTTP 403");
+    expect(mercadoLivreErrorNote("o token client_credentials", 403, '{"message":"unauthorized_application","error":"unauthorized","status":403}')).toContain("unauthorized_application");
   });
 
   it("parses Brazilian prices", () => {
