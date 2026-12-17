@@ -1,15 +1,12 @@
 import React from "react";
 import { toast } from "sonner";
 import { api, ApiError } from "@/lib/api";
+import { loadBrands, loadFamilies, loadVersions, loadYears } from "@/lib/fipe";
+import { FIPE_SOURCE, type FipeOption, type FipeYear } from "@shared/fipe";
 import type { Vehicle, VehicleInput } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-
-interface FipeOption {
-  nome: string;
-  codigo: string;
-}
 
 const EMPTY: VehicleInput = {
   nome: "",
@@ -74,9 +71,10 @@ export function VehicleForm({
   );
   const [pending, setPending] = React.useState(false);
   const [marcas, setMarcas] = React.useState<FipeOption[]>([]);
-  const [modelos, setModelos] = React.useState<FipeOption[]>([]);
-  const [anos, setAnos] = React.useState<FipeOption[]>([]);
-  const [fipeIds, setFipeIds] = React.useState({ marca: "", modelo: "", ano: "" });
+  const [familias, setFamilias] = React.useState<FipeOption[]>([]);
+  const [versoes, setVersoes] = React.useState<FipeOption[]>([]);
+  const [anos, setAnos] = React.useState<FipeYear[]>([]);
+  const [fipeIds, setFipeIds] = React.useState({ marca: "", familia: "", versao: "", ano: "" });
 
   function set<K extends keyof VehicleInput>(key: K, value: VehicleInput[K]) {
     setForm((current) => ({ ...current, [key]: value }));
@@ -84,68 +82,66 @@ export function VehicleForm({
 
   async function loadMarcas() {
     try {
-      setMarcas(await api<FipeOption[]>("/api/fipe/carros/marcas"));
+      setMarcas(await loadBrands());
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "A FIPE não respondeu.");
     }
   }
 
   async function onMarca(codigo: string) {
-    setFipeIds({ marca: codigo, modelo: "", ano: "" });
-    setModelos([]);
+    setFipeIds({ marca: codigo, familia: "", versao: "", ano: "" });
+    setFamilias([]);
+    setVersoes([]);
     setAnos([]);
     const marca = marcas.find((item) => item.codigo === codigo);
     if (marca) set("marca", marca.nome);
     if (!codigo) return;
     try {
-      const data = await api<{ modelos: FipeOption[] }>(
-        `/api/fipe/carros/marcas/${codigo}/modelos`,
-      );
-      setModelos(data.modelos || []);
+      setFamilias(await loadFamilies(codigo));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Não achei os modelos.");
     }
   }
 
-  async function onModelo(codigo: string) {
-    setFipeIds((current) => ({ ...current, modelo: codigo, ano: "" }));
+  async function onFamilia(codigo: string) {
+    setFipeIds((current) => ({ ...current, familia: codigo, versao: "", ano: "" }));
+    setVersoes([]);
     setAnos([]);
-    const modelo = modelos.find((item) => item.codigo === codigo);
-    if (modelo) set("modelo", modelo.nome);
+    const familia = familias.find((item) => item.codigo === codigo);
+    if (familia) set("modelo", familia.nome);
     if (!codigo || !fipeIds.marca) return;
     try {
-      setAnos(
-        await api<FipeOption[]>(
-          `/api/fipe/carros/marcas/${fipeIds.marca}/modelos/${codigo}/anos`,
-        ),
-      );
+      setVersoes(await loadVersions(fipeIds.marca, codigo));
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Não achei as versões.");
+    }
+  }
+
+  async function onVersao(codigo: string) {
+    setFipeIds((current) => ({ ...current, versao: codigo, ano: "" }));
+    setAnos([]);
+    const versao = versoes.find((item) => item.codigo === codigo);
+    if (versao) set("modelo", versao.nome);
+    if (!codigo || !fipeIds.marca) return;
+    try {
+      setAnos(await loadYears(fipeIds.marca, codigo));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Não achei os anos.");
     }
   }
 
-  async function onAno(codigo: string) {
+  function onAno(codigo: string) {
     setFipeIds((current) => ({ ...current, ano: codigo }));
-    if (!codigo || !fipeIds.marca || !fipeIds.modelo) return;
-    try {
-      const price = await api<{
-        Valor: string;
-        CodigoFipe: string;
-        MesReferencia: string;
-        AnoModelo: number;
-        Modelo: string;
-      }>(`/api/fipe/carros/marcas/${fipeIds.marca}/modelos/${fipeIds.modelo}/anos/${codigo}`);
-      setForm((current) => ({
-        ...current,
-        precoFipe: price.Valor,
-        codigoFipe: price.CodigoFipe,
-        fipeMesReferencia: price.MesReferencia,
-        ano: String(price.AnoModelo || current.ano || ""),
-        nome: current.nome || `${current.marca} ${price.Modelo}`.trim(),
-      }));
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Não achei o preço FIPE.");
-    }
+    const price = anos.find((item) => item.codigo === codigo);
+    if (!price) return;
+    setForm((current) => ({
+      ...current,
+      precoFipe: price.valor,
+      codigoFipe: price.codigoFipe,
+      fipeMesReferencia: price.mesReferencia,
+      ano: price.ano || current.ano || "",
+      nome: current.nome || `${current.marca} ${price.modelo}`.trim(),
+    }));
   }
 
   async function onSubmit(event: React.FormEvent) {
@@ -198,14 +194,15 @@ export function VehicleForm({
           )}
         </div>
         {marcas.length > 0 && (
-          <div className="mt-3 grid gap-2 sm:grid-cols-3">
-            <NativeSelect label="Marca FIPE" value={fipeIds.marca} onChange={onMarca} options={marcas} />
-            <NativeSelect label="Modelo" value={fipeIds.modelo} onChange={onModelo} options={modelos} />
+          <div className="mt-3 grid gap-2 sm:grid-cols-2">
+            <NativeSelect label="Marca FIPE" value={fipeIds.marca} onChange={onMarca} options={marcas} testId="fipe-marca" />
+            <NativeSelect label="Família" value={fipeIds.familia} onChange={onFamilia} options={familias} />
+            <NativeSelect label="Versão" value={fipeIds.versao} onChange={onVersao} options={versoes} />
             <NativeSelect label="Ano" value={fipeIds.ano} onChange={onAno} options={anos} />
           </div>
         )}
         <p className="mt-2 text-xs text-muted-foreground">
-          A FIPE é referência de mercado, não um laudo. Se a consulta falhar, preencha o preço à mão.
+          A FIPE é referência de mercado, não um laudo. Fonte: {FIPE_SOURCE}. Se a consulta falhar, preencha o preço à mão.
         </p>
       </div>
 
@@ -254,16 +251,19 @@ function NativeSelect({
   value,
   onChange,
   options,
+  testId,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   options: FipeOption[];
+  testId?: string;
 }) {
   return (
     <label className="grid gap-1 text-xs">
       {label}
       <select
+        data-testid={testId}
         className="h-10 rounded-md border bg-background px-2 text-sm"
         value={value}
         onChange={(event) => onChange(event.target.value)}

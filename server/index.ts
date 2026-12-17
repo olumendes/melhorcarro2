@@ -17,6 +17,10 @@ export function localEnv(): Env {
     ADMIN_EMAIL:
       process.env.ADMIN_EMAIL ||
       (seeding === "true" ? "demo@melhorcarro.local" : ""),
+    NOTIFY_EMAIL: process.env.NOTIFY_EMAIL || "",
+    EMAIL_FROM: process.env.EMAIL_FROM || "",
+    RESEND_API_KEY: process.env.RESEND_API_KEY || "",
+    RESEND_FROM: process.env.RESEND_FROM || "",
   };
 }
 

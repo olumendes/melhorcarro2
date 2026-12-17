@@ -8,8 +8,9 @@ import {
 } from "../shared/subscription";
 import type { PreferenceWeights } from "../shared/types";
 import { hashPassword, randomToken, safeEqual, sha256Hex, verifyPassword } from "./auth";
-import { applySchema, ensureReady, HttpError, type Env } from "./db";
-import { clearFipeCache, fetchFipe } from "./fipe";
+import { applySchema, ensureColumn, ensureReady, HttpError, type Env } from "./db";
+import { fipeBrands, fipeFamilies, fipeVersions, fipeYears } from "./fipe";
+import { notifyDemoRequest } from "./mail";
 import { parseHotmartBody } from "./hotmart";
 import { SCHEMA_SQL } from "./schema";
 import { seedDemo } from "./seed";
@@ -147,6 +148,12 @@ export function createApp(env: Env) {
     }
     await ensureReady(env, async (readyEnv) => {
       await applySchema(readyEnv.DB, SCHEMA_SQL);
+      await ensureColumn(
+        readyEnv.DB,
+        "demo_requests",
+        "email_status",
+        "ALTER TABLE demo_requests ADD COLUMN email_status TEXT NOT NULL DEFAULT '';",
+      );
       if (readyEnv.SEED_DEMO === "true") await seedDemo(readyEnv.DB);
     });
     await next();
@@ -187,25 +194,37 @@ export function createApp(env: Env) {
     const name = text(body.name, 120);
     const email = emailOf(body.email);
     const storeName = text(body.storeName, 120);
+    const phone = text(body.phone, 40);
+    const city = text(body.city, 80);
+    const message = text(body.message, 2000);
     if (name.length < 2) throw new HttpError(400, "Informe seu nome.");
     if (!email) throw new HttpError(400, "Informe um e-mail válido.");
     if (storeName.length < 2) throw new HttpError(400, "Informe o nome da loja.");
+    const emailStatus = await notifyDemoRequest(env, {
+      name,
+      email,
+      phone,
+      storeName,
+      city,
+      message,
+    });
     await env.DB.prepare(
-      `INSERT INTO demo_requests (id, name, email, phone, store_name, city, message, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO demo_requests (id, name, email, phone, store_name, city, message, email_status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
       .bind(
         crypto.randomUUID(),
         name,
         email,
-        text(body.phone, 40),
+        phone,
         storeName,
-        text(body.city, 80),
-        text(body.message, 2000),
+        city,
+        message,
+        emailStatus,
         new Date().toISOString(),
       )
       .run();
-    return c.json({ ok: true }, 201);
+    return c.json({ ok: true, emailSent: emailStatus === "enviado" }, 201);
   });
 
   app.post("/api/auth/register", async (c) => {
@@ -475,31 +494,25 @@ export function createApp(env: Env) {
     return c.json(updated);
   });
 
-  const proxyFipe = async (c: Context, path: string) => {
+  const serveFipe = async (c: Context, load: () => Promise<unknown>) => {
     await requireAccess(c, env);
     try {
-      return c.json(await fetchFipe(path));
+      return c.json(await load());
     } catch (error) {
       const message = error instanceof Error ? error.message : "Falha ao consultar a FIPE.";
       throw new HttpError(502, message);
     }
   };
 
-  app.get("/api/fipe/carros/marcas", (c) => proxyFipe(c, "/carros/marcas"));
-  app.get("/api/fipe/carros/marcas/:marca/modelos", (c) =>
-    proxyFipe(c, `/carros/marcas/${encodeURIComponent(c.req.param("marca"))}/modelos`),
+  app.get("/api/fipe/carros/marcas", (c) => serveFipe(c, () => fipeBrands(env.DB)));
+  app.get("/api/fipe/carros/marcas/:marca/familias", (c) =>
+    serveFipe(c, () => fipeFamilies(env.DB, c.req.param("marca"))),
   );
-  app.get("/api/fipe/carros/marcas/:marca/modelos/:modelo/anos", (c) =>
-    proxyFipe(
-      c,
-      `/carros/marcas/${encodeURIComponent(c.req.param("marca"))}/modelos/${encodeURIComponent(c.req.param("modelo"))}/anos`,
-    ),
+  app.get("/api/fipe/carros/marcas/:marca/familias/:familia/versoes", (c) =>
+    serveFipe(c, () => fipeVersions(env.DB, c.req.param("marca"), c.req.param("familia"))),
   );
-  app.get("/api/fipe/carros/marcas/:marca/modelos/:modelo/anos/:ano", (c) =>
-    proxyFipe(
-      c,
-      `/carros/marcas/${encodeURIComponent(c.req.param("marca"))}/modelos/${encodeURIComponent(c.req.param("modelo"))}/anos/${encodeURIComponent(c.req.param("ano"))}`,
-    ),
+  app.get("/api/fipe/carros/marcas/:marca/versoes/:versao/anos", (c) =>
+    serveFipe(c, () => fipeYears(env.DB, c.req.param("marca"), c.req.param("versao"))),
   );
 
   return app;
@@ -572,4 +585,3 @@ async function loadPreferences(env: Env, tenantId: string): Promise<PreferenceWe
   };
 }
 
-export { clearFipeCache };

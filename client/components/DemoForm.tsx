@@ -12,21 +12,21 @@ export function DemoForm() {
   async function onSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
+    const payload = {
+      name: form.get("name"),
+      email: form.get("email"),
+      phone: form.get("phone"),
+      storeName: form.get("storeName"),
+      city: form.get("city"),
+      message: form.get("message"),
+    };
     setPending(true);
     try {
       await api("/api/demo-requests", {
         method: "POST",
-        body: JSON.stringify({
-          name: form.get("name"),
-          email: form.get("email"),
-          phone: form.get("phone"),
-          storeName: form.get("storeName"),
-          city: form.get("city"),
-          message: form.get("message"),
-        }),
+        body: JSON.stringify(payload),
       });
       setSent(true);
-      event.currentTarget.reset();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Não foi possível enviar.");
     } finally {

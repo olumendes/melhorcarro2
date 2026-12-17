@@ -54,6 +54,12 @@ async function createStore(
 }
 
 export async function seedDemo(db: SqlDb) {
+  const existing = await db
+    .prepare("SELECT COUNT(*) AS total FROM users WHERE email IN (?, ?, ?)")
+    .bind("demo@melhorcarro.local", "norte@melhorcarro.local", "inativa@melhorcarro.local")
+    .first<{ total: number }>();
+  if (Number(existing?.total || 0) >= 3) return;
+
   const passwordHash = await hashPassword(DEMO_PASSWORD);
   await createStore(db, passwordHash, {
     email: "demo@melhorcarro.local",

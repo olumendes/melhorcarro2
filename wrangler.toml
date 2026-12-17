@@ -17,5 +17,10 @@ database_name = "melhorcarro"
 database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
 
+# Envio grátis para um destino verificado no Email Routing.
+# Descomente só depois de verificar o Gmail e ter um domínio remetente na conta.
+# [[send_email]]
+# name = "EMAIL"
+
 [vars]
 SEED_DEMO = "false"

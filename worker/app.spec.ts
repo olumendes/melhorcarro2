@@ -163,19 +163,23 @@ describe("api multi-loja", () => {
       }),
     });
     expect(demo.status).toBe(201);
+    expect((await asJson(demo.clone())).emailSent).toBe(false);
 
     const centro = await login(app, "demo@melhorcarro.local");
     const list = await asJson(
       await app.request("/api/admin/demo-requests", { headers: { cookie: centro.cookie } }),
     );
     expect(list.requests[0].email).toBe("joao@revenda.test");
+    expect(list.requests[0].email_status).toBe("nao_configurado");
 
     const anon = await app.request("/api/fipe/carros/marcas");
     expect(anon.status).toBe(401);
 
+    let upstreamCalls = 0;
     globalThis.fetch = async (input) => {
-      expect(String(input)).toContain("/carros/marcas");
-      return new Response(JSON.stringify([{ nome: "Fiat", codigo: "21" }]), {
+      upstreamCalls += 1;
+      expect(String(input)).toContain("tabelafipe.info");
+      return new Response(JSON.stringify({ brands: [{ name: "Fiat", slug: "fiat" }] }), {
         status: 200,
         headers: { "content-type": "application/json" },
       });
@@ -183,6 +187,61 @@ describe("api multi-loja", () => {
     const fipe = await asJson(
       await app.request("/api/fipe/carros/marcas", { headers: { cookie: centro.cookie } }),
     );
-    expect(fipe[0].nome).toBe("Fiat");
+    expect(fipe[0]).toEqual({ nome: "Fiat", codigo: "fiat" });
+    await app.request("/api/fipe/carros/marcas", { headers: { cookie: centro.cookie } });
+    expect(upstreamCalls).toBe(1);
+  });
+
+  it("avisa o administrador por e-mail e ainda salva se o envio falhar", async () => {
+    const sent: Array<{ to: string; from: string; subject: string }> = [];
+    const app = createApp(
+      testEnv({
+        NOTIFY_EMAIL: "oluanmendes@gmail.com",
+        EMAIL_FROM: "aviso@example.com",
+        EMAIL: {
+          async send(message) {
+            sent.push(message);
+            return { messageId: "local" };
+          },
+        },
+      }),
+    );
+    const demo = await app.request("/api/demo-requests", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "Luan",
+        email: "loja@exemplo.com",
+        storeName: "Loja do Luan",
+        city: "Belo Horizonte",
+      }),
+    });
+    expect(demo.status).toBe(201);
+    expect((await asJson(demo)).emailSent).toBe(true);
+    expect(sent[0].to).toBe("oluanmendes@gmail.com");
+    expect(sent[0].subject).toContain("Loja do Luan");
+
+    const broken = createApp(
+      testEnv({
+        NOTIFY_EMAIL: "oluanmendes@gmail.com",
+        EMAIL_FROM: "aviso@example.com",
+        EMAIL: {
+          async send() {
+            throw new Error("domínio não verificado");
+          },
+        },
+      }),
+    );
+    const stillSaved = await broken.request("/api/demo-requests", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "Luan",
+        email: "loja@exemplo.com",
+        storeName: "Loja do Luan",
+      }),
+    });
+    expect(stillSaved.status).toBe(201);
+    expect((await asJson(stillSaved)).emailSent).toBe(false);
   });
 });

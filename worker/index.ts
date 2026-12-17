@@ -17,14 +17,23 @@ interface AssetBinding {
   fetch(request: Request): Promise<Response>;
 }
 
+interface EmailBinding {
+  send(message: { to: string; from: string; subject: string; text: string }): Promise<{ messageId?: string }>;
+}
+
 interface CloudflareEnv {
   DB: D1Database;
   ASSETS?: AssetBinding;
+  EMAIL?: EmailBinding;
   SEED_DEMO?: string;
   HOTMART_HOTTOK?: string;
   HOTMART_CHECKOUT_URL?: string;
   CORS_ORIGIN?: string;
   ADMIN_EMAIL?: string;
+  NOTIFY_EMAIL?: string;
+  EMAIL_FROM?: string;
+  RESEND_API_KEY?: string;
+  RESEND_FROM?: string;
 }
 
 function adaptD1(database: D1Database): SqlDb {
@@ -70,6 +79,11 @@ function toEnv(env: CloudflareEnv): Env {
     HOTMART_CHECKOUT_URL: env.HOTMART_CHECKOUT_URL,
     CORS_ORIGIN: env.CORS_ORIGIN,
     ADMIN_EMAIL: env.ADMIN_EMAIL,
+    NOTIFY_EMAIL: env.NOTIFY_EMAIL,
+    EMAIL_FROM: env.EMAIL_FROM,
+    RESEND_API_KEY: env.RESEND_API_KEY,
+    RESEND_FROM: env.RESEND_FROM,
+    EMAIL: env.EMAIL,
   };
 }
 

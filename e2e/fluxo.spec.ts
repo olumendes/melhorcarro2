@@ -1,0 +1,91 @@
+import { expect, test } from "@playwright/test";
+import path from "node:path";
+
+const shots = "/opt/cursor/artifacts/followup";
+
+test("formulário de demonstração confirma sem erro", async ({ page }, info) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto("/");
+  await page.getByRole("link", { name: "Peça uma demonstração" }).first().click();
+  await page.getByLabel("Nome", { exact: true }).fill("João Teste");
+  await page.getByLabel("E-mail").fill(`joao.${info.project.name}@revenda.test`);
+  await page.getByLabel("Nome da loja").fill("Revenda Browser");
+  await page.getByLabel("Cidade").fill("Belo Horizonte");
+  await page.getByTestId("demo-submit").click();
+  await expect(page.getByTestId("demo-success")).toBeVisible();
+  expect(errors).toEqual([]);
+  if (info.project.name === "webkit") {
+    await page.screenshot({ path: path.join(shots, "demo-webkit.png"), fullPage: true });
+  }
+});
+
+test("preços mostra o plano Revenda", async ({ page }) => {
+  await page.goto("/precos");
+  await expect(page.getByRole("heading", { name: "Revenda", exact: true })).toBeVisible();
+  await expect(page.getByText("R$ 149").first()).toBeVisible();
+});
+
+test("login, busca, comparação, FIPE e ranking", async ({ page }, info) => {
+  await page.goto("/entrar");
+  await page.getByTestId("login-email").fill("demo@melhorcarro.local");
+  await page.getByTestId("login-password").fill("Demonstracao149");
+  await page.getByTestId("login-submit").click();
+  await expect(page.getByRole("heading", { name: "Estoque" })).toBeVisible();
+  await page.getByTestId("vehicle-search").fill("Civic");
+  await expect(page.getByText("Honda Civic EXL 2.0 2020")).toBeVisible();
+  await expect(page.getByText("abaixo da FIPE").first()).toBeVisible();
+  await page.getByTestId("vehicle-search").fill("");
+  await page.getByRole("button", { name: "Comparar" }).nth(0).click();
+  await page.getByRole("button", { name: "Comparar" }).nth(1).click();
+  await page.getByTestId("open-compare").click();
+  await expect(page.getByRole("heading", { name: "Comparação" })).toBeVisible();
+  await page.getByRole("button", { name: "Close" }).click();
+
+  await page.getByTestId("new-vehicle").click();
+  await page.getByRole("button", { name: "Carregar marcas" }).click();
+  const marca = page.getByTestId("fipe-marca");
+  await expect(marca.locator("option")).not.toHaveCount(1, { timeout: 20_000 });
+  await expect(marca.locator("option", { hasText: "Honda" })).toHaveCount(1);
+  if (info.project.name === "chromium") {
+    await page.screenshot({ path: path.join(shots, "fipe-marcas.png") });
+  }
+  await page.getByRole("button", { name: "Cancelar" }).click();
+
+  await page.getByRole("button", { name: "Curtir" }).first().click();
+  await page.getByRole("link", { name: "Ranking" }).click();
+  await expect(page.getByRole("heading", { name: "Ranking dos curtidos" })).toBeVisible();
+  await page.getByRole("button", { name: "Sair" }).click();
+  await expect(page.getByRole("heading", { name: /estoque da sua revenda/i })).toBeVisible();
+});
+
+test("conta nova importa planilha, carrega exemplo e exporta", async ({ page }, info) => {
+  const email = `loja.${info.project.name}.${Date.now()}@exemplo.test`;
+  await page.goto("/criar-conta");
+  await page.getByLabel("Seu nome").fill("Marina");
+  await page.getByLabel("Nome da loja").fill(`Loja ${info.project.name}`);
+  await page.getByLabel("E-mail").fill(email);
+  await page.getByLabel("Senha").fill("senha-segura");
+  await page.getByTestId("register-submit").click();
+  await expect(page.getByRole("heading", { name: "Estoque" })).toBeVisible();
+  await page.getByTestId("load-sample").click();
+  await expect(page.getByText("Honda Civic EXL 2.0 2020")).toBeVisible();
+  await page.getByTestId("import-file").setInputFiles(path.resolve("public/exemplo-estoque.csv"));
+  await expect(page.getByText("Fiat Mobi Like 2021")).toBeVisible();
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByTestId("export-excel").click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toMatch(/estoque_melhorcarro_.+\.xlsx/);
+});
+
+test("loja cancelada vê a tela de assinatura", async ({ page }, info) => {
+  await page.goto("/entrar");
+  await page.getByTestId("login-email").fill("inativa@melhorcarro.local");
+  await page.getByTestId("login-password").fill("Demonstracao149");
+  await page.getByTestId("login-submit").click();
+  await expect(page.getByTestId("paywall")).toBeVisible();
+  await expect(page.getByText("Honda Civic")).toHaveCount(0);
+  if (info.project.name === "webkit") {
+    await page.screenshot({ path: path.join(shots, "paywall-webkit.png") });
+  }
+});

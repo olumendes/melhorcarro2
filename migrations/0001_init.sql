@@ -84,7 +84,14 @@ CREATE TABLE IF NOT EXISTS demo_requests (
   store_name TEXT NOT NULL DEFAULT '',
   city TEXT NOT NULL DEFAULT '',
   message TEXT NOT NULL DEFAULT '',
+  email_status TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS fipe_cache (
+  cache_key TEXT PRIMARY KEY,
+  body TEXT NOT NULL,
+  fetched_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS subscription_events (

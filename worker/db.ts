@@ -15,6 +15,17 @@ export interface SqlDb {
   exec(sql: string): Promise<void>;
 }
 
+export interface OutboundEmail {
+  to: string;
+  from: string;
+  subject: string;
+  text: string;
+}
+
+export interface EmailBinding {
+  send(message: OutboundEmail): Promise<{ messageId?: string }>;
+}
+
 export interface Env {
   DB: SqlDb;
   SEED_DEMO?: string;
@@ -22,6 +33,11 @@ export interface Env {
   HOTMART_CHECKOUT_URL?: string;
   CORS_ORIGIN?: string;
   ADMIN_EMAIL?: string;
+  NOTIFY_EMAIL?: string;
+  EMAIL_FROM?: string;
+  RESEND_API_KEY?: string;
+  RESEND_FROM?: string;
+  EMAIL?: EmailBinding;
 }
 
 export class HttpError extends Error {
@@ -43,13 +59,16 @@ export async function applySchema(db: SqlDb, sql: string) {
   }
 }
 
-const ready = new WeakMap<SqlDb, Promise<void>>();
+/**
+ * Cada requisição prepara o próprio banco. O binding do D1 ou do Durable
+ * Object pode ser outro objeto a cada chamada, então nada fica guardado nele.
+ */
+export async function ensureReady(env: Env, prepare: (env: Env) => Promise<void>) {
+  await prepare(env);
+}
 
-export function ensureReady(env: Env, prepare: (env: Env) => Promise<void>) {
-  let pending = ready.get(env.DB);
-  if (!pending) {
-    pending = prepare(env);
-    ready.set(env.DB, pending);
-  }
-  return pending;
+export async function ensureColumn(db: SqlDb, table: string, column: string, statement: string) {
+  const info = await db.prepare(`PRAGMA table_info(${table})`).bind().all<{ name: string }>();
+  if (info.results.some((row) => row.name === column)) return;
+  await db.exec(statement);
 }
