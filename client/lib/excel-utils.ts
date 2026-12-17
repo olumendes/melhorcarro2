@@ -10,6 +10,8 @@ export interface CarData {
   imagens?: string[]; // Array of up to 5 photos for OLX imports
   link: string;
   portal: string;
+  precoFipe?: string;
+  codigoFipe?: string;
   ano?: string;
   info?: string;
   // Technical specification fields
@@ -67,6 +69,8 @@ export function carsToCsv(cars: CarData[]): string {
     "Likes",
     "Dislikes",
     "Tags",
+    "Preço FIPE",
+    "Código FIPE",
   ];
 
   return [
@@ -93,6 +97,8 @@ export function carsToCsv(cars: CarData[]): string {
         car.likes || 0,
         car.dislikes || 0,
         (car.tags || []).join(";"),
+        car.precoFipe || "",
+        car.codigoFipe || "",
       ]
         .map(csvCell)
         .join(","),
@@ -100,8 +106,15 @@ export function carsToCsv(cars: CarData[]): string {
   ].join("\n");
 }
 
+export function detectDelimiter(text: string): "," | ";" {
+  const first = text.replace(/^\uFEFF/, "").split(/\n/, 1)[0] || "";
+  const commas = (first.match(/,/g) || []).length;
+  const semis = (first.match(/;/g) || []).length;
+  return semis > commas ? ";" : ",";
+}
+
 /** Parse CSV text, including quoted commas and escaped quotes. */
-export function parseCsvText(text: string): string[][] {
+export function parseCsvText(text: string, delimiter = ","): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let cell = "";
@@ -125,7 +138,7 @@ export function parseCsvText(text: string): string[][] {
     }
     if (ch === '"') {
       inQuotes = true;
-    } else if (ch === ",") {
+    } else if (ch === delimiter) {
       row.push(cell.trim());
       cell = "";
     } else if (ch === "\n") {
@@ -207,9 +220,9 @@ export function rowsToCars(jsonData: any[][]): CarData[] {
       valor: getValue("valor", "preco", "price") || "N/A",
       km: getValue("km", "quilometragem", "mileage", "odometro") || "N/A",
       localizacao: getValue("localizacao", "local", "location", "cidade", "cidade uf") || "N/A",
-      portal: getValue("portal", "fonte", "source") || "OLX",
-      link: getValue("item page link", "item_page_link", "link", "url", "url do anuncio", "link do anuncio") || "#",
-      imagem: imagens[0] || getValue("imagem", "image", "foto", "photo", "url da imagem", "url imagem") || "https://images.unsplash.com/photo-1552519507-da3b142c6e3d?w=400&h=300&fit=crop",
+      portal: getValue("portal", "fonte", "source", "origem") || "Estoque",
+      link: getValue("item page link", "item_page_link", "link", "url", "url do anuncio", "link do anuncio") || "",
+      imagem: imagens[0] || getValue("imagem", "image", "foto", "photo", "url da imagem", "url imagem") || "",
       imagens: imagens.length > 0 ? imagens : undefined,
       ano: getValue("ano", "year", "ano modelo"),
       info: getValue("info", "informacoes", "detalhes"),
@@ -233,6 +246,8 @@ export function rowsToCars(jsonData: any[][]): CarData[] {
       dislikes: Number.isNaN(dislikes) ? 0 : dislikes,
       tags: parseStringList(getValue("tags")),
       ignored: false,
+      precoFipe: getValue("preco fipe", "fipe", "valor fipe", "preco da fipe"),
+      codigoFipe: getValue("codigo fipe", "codigo da fipe", "fipe codigo"),
     };
 
     cars.push(car);
@@ -253,7 +268,7 @@ export const exportToCSV = (cars: CarData[]) => {
   link.setAttribute("href", url);
   link.setAttribute(
     "download",
-    `anuncios_carros_${new Date().toISOString().split("T")[0]}.csv`,
+    `estoque_melhorcarro_${new Date().toISOString().split("T")[0]}.csv`,
   );
   link.style.visibility = "hidden";
   document.body.appendChild(link);
@@ -287,6 +302,8 @@ export const exportToExcel = (cars: CarData[]) => {
     "Likes",
     "Dislikes",
     "Tags",
+    "Preço FIPE",
+    "Código FIPE",
   ];
 
   const data = [
@@ -312,6 +329,8 @@ export const exportToExcel = (cars: CarData[]) => {
       car.likes || 0,
       car.dislikes || 0,
       (car.tags || []).join(";"),
+      car.precoFipe || "",
+      car.codigoFipe || "",
     ]),
   ];
 
@@ -356,7 +375,7 @@ export const exportToExcel = (cars: CarData[]) => {
   link.setAttribute("href", url);
   link.setAttribute(
     "download",
-    `anuncios_carros_${new Date().toISOString().split("T")[0]}.xlsx`,
+    `estoque_melhorcarro_${new Date().toISOString().split("T")[0]}.xlsx`,
   );
   link.style.visibility = "hidden";
   document.body.appendChild(link);
@@ -375,7 +394,7 @@ export const parseExcelFile = (file: File): Promise<CarData[]> => {
         let jsonData: any[][] = [];
 
         if (file.name.toLowerCase().endsWith(".csv")) {
-          jsonData = parseCsvText(data as string);
+          jsonData = parseCsvText(data as string, detectDelimiter(String(data)));
           if (jsonData.length < 2) {
             reject(
               new Error("Arquivo deve conter pelo menos uma linha de dados"),
@@ -456,14 +475,7 @@ export const generateMockData = (count: number = 50): CarData[] => {
     "2023",
   ];
   const tipos = ["Sedan", "Hatch", "SUV", "Crossover"];
-  const portais = [
-    "OLX",
-    "Webmotors",
-    "Mercado Livre",
-    "Localiza",
-    "Unidas",
-    "Seminovos",
-  ];
+  const portais = ["Estoque"];
   const cidades = [
     "Belo Horizonte",
     "Contagem",

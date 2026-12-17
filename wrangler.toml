@@ -1,6 +1,21 @@
-# Cloudflare Pages configuration
-# This file is used for deploying the frontend to Cloudflare Pages
-# The backend runs on your local server via Cloudflare Tunnel
+# Worker único: API + site estático + banco D1.
+# Não rode `wrangler deploy` sem confirmar. Veja o README.
+name = "melhorcarro"
+main = "worker/index.ts"
+compatibility_date = "2026-01-01"
+workers_dev = true
 
-name = "melhorcarro-front"
-pages_build_output_dir = "dist/spa"
+[assets]
+directory = "./dist/spa"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "melhorcarro"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[vars]
+SEED_DEMO = "false"

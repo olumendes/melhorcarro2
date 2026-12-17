@@ -1,0 +1,3 @@
+Nome do Carro,Valor,KM,Localização,Ano,Combustível,Câmbio,Portas,Cor,Potência do Motor,Direção,Situação,Descrição,Preço FIPE
+"Fiat Mobi Like 2021","R$ 46.500","32.000 km","Belo Horizonte, MG",2021,Flex,Manual,4,Branco,74 cv,Elétrica,Seminovo,"Exemplo para importar. Troque pelos carros da loja.","R$ 49.200"
+"Volkswagen Voyage 1.6 2017","R$ 49.900","78.000 km","Betim, MG",2017,Flex,Manual,4,Prata,104 cv,Hidráulica,Usado,"Planilha modelo do MelhorCarro.","R$ 52.800"

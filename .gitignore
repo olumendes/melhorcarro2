@@ -11,6 +11,16 @@ node_modules
 dist
 dist-ssr
 *.local
+.env
+.env.local
+.env.production
+.dev.vars
+data/
+*.sqlite
+*.sqlite-journal
+.wrangler/
+__pycache__/
+*.pyc
 
 # Editor directories and files
 .vscode/*

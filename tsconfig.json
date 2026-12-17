@@ -36,6 +36,7 @@
     "client/**/*",
     "server/**/*",
     "shared/**/*",
+    "worker/**/*",
     "vite.config.ts",
     "vite.config.server.ts"
   ],

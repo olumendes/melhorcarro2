@@ -31,8 +31,9 @@ export default defineConfig({
         "child_process",
         // External dependencies that should not be bundled
         "express",
-        "cors",
-        "xlsx",
+        "node:sqlite",
+        "node:fs",
+        "node:path",
       ],
       output: {
         format: "es",
