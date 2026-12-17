@@ -1,5 +1,8 @@
 import { expect, test } from "@playwright/test";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import * as XLSX from "xlsx";
 
 const shots = "/opt/cursor/artifacts/followup";
 
@@ -76,6 +79,25 @@ test("conta nova importa planilha, carrega exemplo e exporta", async ({ page }, 
   await page.getByTestId("export-excel").click();
   const download = await downloadPromise;
   expect(download.suggestedFilename()).toMatch(/estoque_melhorcarro_.+\.xlsx/);
+});
+
+test("importa uma planilha Excel", async ({ page }, info) => {
+  const file = path.join(os.tmpdir(), `estoque-${info.project.name}.xlsx`);
+  const sheet = XLSX.utils.aoa_to_sheet([
+    ["Nome do Carro", "Valor", "KM", "Ano", "Cidade"],
+    ["Saveiro Excel 2019", "R$ 61.000", "40.000 km", "2019", "Belo Horizonte, MG"],
+  ]);
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, sheet, "Carros");
+  XLSX.writeFile(book, file);
+
+  await page.goto("/entrar");
+  await page.getByTestId("login-email").fill("demo@melhorcarro.local");
+  await page.getByTestId("login-password").fill("Demonstracao149");
+  await page.getByTestId("login-submit").click();
+  await page.getByTestId("import-file").setInputFiles(file);
+  await expect(page.getByText("Saveiro Excel 2019")).toBeVisible();
+  fs.unlinkSync(file);
 });
 
 test("loja cancelada vê a tela de assinatura", async ({ page }, info) => {
