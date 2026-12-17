@@ -12,11 +12,17 @@ export default defineConfig(({ mode }) => {
       host: "::",
       port: 8080,
     },
+    ssr: {
+      external: ["node:sqlite", "express"],
+    },
     build: {
       outDir: "dist/spa",
     },
     define: {
       "import.meta.env.VITE_API_BASE_URL": JSON.stringify(apiBase),
+    },
+    test: {
+      exclude: ["e2e/**", "**/node_modules/**", "**/dist/**"],
     },
     plugins: [react(), expressPlugin()],
     resolve: {

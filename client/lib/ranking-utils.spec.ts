@@ -32,6 +32,20 @@ describe("calculateCarScore", () => {
     expect(scored.score).toBe(0);
   });
 
+  it("trata um carro sozinho como neutro, sem zerar ano e potência", () => {
+    const only = car({
+      id: "only",
+      km: "20.000 km",
+      ano: "2020",
+      portas: "4",
+      potenciaMotor: "150 cv",
+    });
+    const scored = calculateCarScore(only, ranking, [only]);
+    expect(scored.scoreBreakdown.kmScore).toBe(50);
+    expect(scored.scoreBreakdown.anoScore).toBe(50);
+    expect(scored.score).toBe(50);
+  });
+
   it("ranks a lower mileage above a higher one", () => {
     const ranked = scoreAndRankCars(
       [

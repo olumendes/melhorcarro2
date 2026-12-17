@@ -52,7 +52,9 @@ function normalizeValue(value: number, type: 'km' | 'potenciaMotor' | 'portas' |
 
   const min = Math.min(...allValues);
   const max = Math.max(...allValues);
-  const range = max - min || 1;
+  // Um único valor, ou todos iguais, não é nem o melhor nem o pior.
+  if (max === min) return 50;
+  const range = max - min;
 
   if (type === 'km') {
     // For KM: lower is better, so invert the score
