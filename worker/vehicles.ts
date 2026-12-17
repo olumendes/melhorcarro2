@@ -40,6 +40,21 @@ function text(value: unknown, max: number): string {
   return String(value ?? "").trim().slice(0, max);
 }
 
+function imageUrl(value: unknown): string {
+  const raw = text(value, 2000);
+  if (!raw) return "";
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new HttpError(400, "A URL da foto precisa começar com http:// ou https://.");
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new HttpError(400, "A URL da foto precisa começar com http:// ou https://.");
+  }
+  return url.toString();
+}
+
 function flag(value: unknown): number {
   return value === true || value === 1 || value === "1" ? 1 : 0;
 }
@@ -84,6 +99,7 @@ export function rowToVehicle(row: Record<string, unknown>): Vehicle {
     descricao: String(row.descricao ?? ""),
     link: String(row.link ?? ""),
     imagem: String(row.imagem ?? ""),
+    temFoto: Number(row.tem_foto) === 1,
     origem: String(row.origem ?? ""),
     codigoFipe: String(row.codigo_fipe ?? ""),
     precoFipe: String(row.preco_fipe ?? ""),
@@ -195,7 +211,7 @@ export function normalizeVehicle(input: VehicleInput, requireIdentity: boolean) 
     situacao: text(input.situacao, 40),
     descricao: text(input.descricao, 4000),
     link: text(input.link, 500),
-    imagem: text(input.imagem, 500),
+    imagem: imageUrl(input.imagem),
     origem: text(input.origem, 40) || "Cadastro",
     codigo_fipe: text(input.codigoFipe, 20),
     preco_fipe: precoFipeCentavos != null ? formatCents(precoFipeCentavos) : "",
@@ -277,9 +293,15 @@ export async function updateVehicle(
   return getVehicle(db, tenantId, id);
 }
 
+const VEHICLE_FROM = `
+  SELECT v.*, CASE WHEN p.vehicle_id IS NULL THEN 0 ELSE 1 END AS tem_foto
+  FROM vehicles v
+  LEFT JOIN vehicle_photos p ON p.vehicle_id = v.id AND p.tenant_id = v.tenant_id
+`;
+
 export async function getVehicle(db: SqlDb, tenantId: string, id: string) {
   const row = await db
-    .prepare("SELECT * FROM vehicles WHERE id = ? AND tenant_id = ?")
+    .prepare(`${VEHICLE_FROM} WHERE v.id = ? AND v.tenant_id = ?`)
     .bind(id, tenantId)
     .first<Record<string, unknown>>();
   return row ? rowToVehicle(row) : null;
@@ -288,8 +310,9 @@ export async function getVehicle(db: SqlDb, tenantId: string, id: string) {
 export async function listVehicles(db: SqlDb, tenantId: string) {
   const rows = await db
     .prepare(
-      `SELECT * FROM vehicles WHERE tenant_id = ?
-       ORDER BY ranking_pos IS NULL, ranking_pos ASC, created_at DESC`,
+      `${VEHICLE_FROM}
+       WHERE v.tenant_id = ?
+       ORDER BY v.ranking_pos IS NULL, v.ranking_pos ASC, v.created_at DESC`,
     )
     .bind(tenantId)
     .all<Record<string, unknown>>();
@@ -297,6 +320,10 @@ export async function listVehicles(db: SqlDb, tenantId: string) {
 }
 
 export async function deleteVehicle(db: SqlDb, tenantId: string, id: string) {
+  await db
+    .prepare("DELETE FROM vehicle_photos WHERE vehicle_id = ? AND tenant_id = ?")
+    .bind(id, tenantId)
+    .run();
   const result = await db
     .prepare("DELETE FROM vehicles WHERE id = ? AND tenant_id = ?")
     .bind(id, tenantId)

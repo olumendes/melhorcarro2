@@ -10,7 +10,7 @@ describe("csv round trip", () => {
         valor: "R$ 20.000",
         km: "45.000 km",
         localizacao: "Belo Horizonte, MG",
-        imagem: "https://img.olx.com.br/a.jpg",
+        imagem: "https://example.com/foto.jpg",
         link: "https://example.com/car",
         portal: "OLX",
         ano: "2018",

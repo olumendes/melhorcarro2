@@ -54,6 +54,7 @@ export interface Vehicle {
   descricao: string;
   link: string;
   imagem: string;
+  temFoto: boolean;
   origem: string;
   codigoFipe: string;
   precoFipe: string;

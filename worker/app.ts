@@ -11,6 +11,7 @@ import { hashPassword, randomToken, safeEqual, sha256Hex, verifyPassword } from 
 import { applySchema, ensureColumn, ensureReady, HttpError, type Env } from "./db";
 import { fipeBrands, fipeFamilies, fipeVersions, fipeYears } from "./fipe";
 import { notifyDemoRequest } from "./mail";
+import { deleteVehiclePhoto, photoContentType, readVehiclePhoto, saveVehiclePhoto } from "./photos";
 import { parseHotmartBody } from "./hotmart";
 import { SCHEMA_SQL } from "./schema";
 import { seedDemo } from "./seed";
@@ -480,6 +481,30 @@ export function createApp(env: Env) {
     const session = await requireAccess(c, env);
     await deleteVehicle(env.DB, session.tenant.id, c.req.param("id"));
     return c.json({ ok: true });
+  });
+
+  app.get("/api/vehicles/:id/foto", async (c) => {
+    const session = await requireAccess(c, env);
+    const photo = await readVehiclePhoto(env.DB, session.tenant.id, c.req.param("id"));
+    return new Response(new Uint8Array(photo.bytes), {
+      headers: {
+        "content-type": photo.type,
+        "cache-control": "private, max-age=3600",
+      },
+    });
+  });
+
+  app.post("/api/vehicles/:id/foto", async (c) => {
+    const session = await requireAccess(c, env);
+    const type = photoContentType(c.req.header("content-type"));
+    const bytes = new Uint8Array(await c.req.arrayBuffer());
+    const saved = await saveVehiclePhoto(env.DB, session.tenant.id, c.req.param("id"), type, bytes);
+    return c.json(saved);
+  });
+
+  app.delete("/api/vehicles/:id/foto", async (c) => {
+    const session = await requireAccess(c, env);
+    return c.json(await deleteVehiclePhoto(env.DB, session.tenant.id, c.req.param("id")));
   });
 
   app.post("/api/vehicles/:id/reaction", async (c) => {

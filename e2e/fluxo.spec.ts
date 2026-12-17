@@ -96,8 +96,66 @@ test("importa uma planilha Excel", async ({ page }, info) => {
   await page.getByTestId("login-password").fill("Demonstracao149");
   await page.getByTestId("login-submit").click();
   await page.getByTestId("import-file").setInputFiles(file);
-  await expect(page.getByText("Saveiro Excel 2019")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Saveiro Excel 2019" }).first()).toBeVisible();
   fs.unlinkSync(file);
+});
+
+test("mostra foto por URL, arquivo enviado, placeholder e CSV", async ({ page }, info) => {
+  const photoUrl =
+    "https://upload.wikimedia.org/wikipedia/commons/thumb/2/2f/Fiat_Mobi_1.0_Like_2021.jpg/960px-Fiat_Mobi_1.0_Like_2021.jpg";
+  await page.goto("/entrar");
+  await page.getByTestId("login-email").fill("demo@melhorcarro.local");
+  await page.getByTestId("login-password").fill("Demonstracao149");
+  await page.getByTestId("login-submit").click();
+  await expect(page.getByRole("heading", { name: "Estoque" })).toBeVisible();
+
+  await page.getByTestId("new-vehicle").click();
+  await page.getByLabel("Nome", { exact: true }).fill(`Foto URL ${info.project.name}`);
+  await page.getByLabel("Preço pedido").fill("R$ 41.000");
+  await page.getByTestId("photo-url").fill(photoUrl);
+  await page.getByTestId("save-vehicle").click();
+  const byUrl = page.getByTestId("vehicle-card").filter({ hasText: `Foto URL ${info.project.name}` });
+  await expect(byUrl.getByTestId("car-photo").first()).toHaveAttribute("src", photoUrl);
+
+  await page.getByTestId("new-vehicle").click();
+  await page.getByLabel("Nome", { exact: true }).fill(`Sem foto ${info.project.name}`);
+  await page.getByLabel("Preço pedido").fill("R$ 42.000");
+  await page.getByTestId("photo-url").fill("http://127.0.0.1:8080/api/ping");
+  await page.getByTestId("save-vehicle").click();
+  const broken = page.getByTestId("vehicle-card").filter({ hasText: `Sem foto ${info.project.name}` });
+  await expect(broken.getByTestId("photo-placeholder").first()).toBeVisible();
+
+  const png = path.join(os.tmpdir(), `foto-${info.project.name}.png`);
+  fs.writeFileSync(
+    png,
+    Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64",
+    ),
+  );
+  await page.getByTestId("new-vehicle").click();
+  await page.getByLabel("Nome", { exact: true }).fill(`Foto arquivo ${info.project.name}`);
+  await page.getByLabel("Preço pedido").fill("R$ 43.000");
+  await page.getByTestId("photo-file").setInputFiles(png);
+  await page.getByTestId("save-vehicle").click();
+  const uploaded = page.getByTestId("vehicle-card").filter({ hasText: `Foto arquivo ${info.project.name}` });
+  await expect(uploaded.getByTestId("car-photo").first()).toHaveAttribute("src", /\/api\/vehicles\/.+\/foto$/);
+  fs.unlinkSync(png);
+
+  await page.getByTestId("import-file").setInputFiles(path.resolve("public/exemplo-estoque.csv"));
+  const imported = page.getByTestId("vehicle-card").filter({ hasText: "Fiat Mobi Like 2021" });
+  await expect(imported.getByTestId("car-photo").first()).toHaveAttribute("src", /Fiat_Mobi_1\.0_Like_2021/);
+});
+
+test("quem não é admin vê só o aviso de acesso", async ({ page }) => {
+  await page.goto("/entrar");
+  await page.getByTestId("login-email").fill("norte@melhorcarro.local");
+  await page.getByTestId("login-password").fill("Demonstracao149");
+  await page.getByTestId("login-submit").click();
+  await expect(page.getByRole("heading", { name: "Estoque" })).toBeVisible();
+  await page.goto("/app/pedidos");
+  await expect(page.getByText("Acesso restrito.")).toBeVisible();
+  await expect(page.getByText("Nenhum pedido ainda.")).toHaveCount(0);
 });
 
 test("loja cancelada vê a tela de assinatura", async ({ page }, info) => {

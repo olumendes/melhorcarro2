@@ -21,6 +21,9 @@ export default defineConfig(({ mode }) => {
     define: {
       "import.meta.env.VITE_API_BASE_URL": JSON.stringify(apiBase),
     },
+    test: {
+      exclude: ["e2e/**", "**/node_modules/**", "**/dist/**"],
+    },
     plugins: [react(), expressPlugin()],
     resolve: {
       alias: {

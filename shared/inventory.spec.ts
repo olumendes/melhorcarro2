@@ -27,6 +27,7 @@ function vehicle(partial: Partial<Vehicle>): Vehicle {
     descricao: "",
     link: "",
     imagem: "",
+    temFoto: false,
     origem: "Estoque",
     codigoFipe: "",
     precoFipe: "",

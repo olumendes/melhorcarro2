@@ -47,8 +47,9 @@ function DemoList() {
       <p className="mt-1 text-sm text-muted-foreground">
         Visível só para quem entrou com o e-mail de ADMIN_EMAIL. O aviso por e-mail usa esse mesmo endereço, ou NOTIFY_EMAIL se estiver definido.
       </p>
-      {error && <p className="mt-4 text-sm text-destructive">{error}</p>}
-      {!requests ? (
+      {error ? (
+        <p className="mt-4 text-sm text-destructive">{error}</p>
+      ) : !requests ? (
         <p className="mt-6 text-muted-foreground">Carregando…</p>
       ) : requests.length === 0 ? (
         <p className="mt-6 text-muted-foreground">Nenhum pedido ainda.</p>

@@ -10,6 +10,8 @@ import type { PreferenceWeights, Vehicle } from "@shared/types";
 import { RequireAccess } from "@/components/Guard";
 import { PreferenceRankingComponent } from "@/components/PreferenceRanking";
 import { VehicleForm } from "@/components/VehicleForm";
+import { CarPhoto } from "@/components/CarPhoto";
+import { vehiclePhotoSrc } from "@/lib/photo";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -57,6 +59,7 @@ function EstoqueApp() {
   const [compareIds, setCompareIds] = React.useState<string[]>([]);
   const [showCompare, setShowCompare] = React.useState(false);
   const [editing, setEditing] = React.useState<Vehicle | null | undefined>(undefined);
+  const [detail, setDetail] = React.useState<Vehicle | null>(null);
   const fileRef = React.useRef<HTMLInputElement>(null);
 
   React.useEffect(() => {
@@ -295,7 +298,15 @@ function EstoqueApp() {
                 className={`rounded-xl border bg-card p-4 ${vehicle.id === bestId ? "ring-2 ring-primary" : ""} ${vehicle.ignored ? "opacity-60" : ""}`}
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
+                  <button
+                    type="button"
+                    className="shrink-0"
+                    onClick={() => setDetail(vehicle)}
+                    aria-label={`Ver ${vehicle.nome}`}
+                  >
+                    <CarPhoto src={vehiclePhotoSrc(vehicle)} alt={vehicle.nome} className="h-24 w-36" />
+                  </button>
+                  <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-lg font-semibold">{vehicle.nome}</h2>
                       {vehicle.id === bestId && <Badge>Melhor para o perfil</Badge>}
@@ -380,6 +391,14 @@ function EstoqueApp() {
                 </tr>
               </thead>
               <tbody>
+                <tr className="border-t">
+                  <td className="p-2 font-medium">Foto</td>
+                  {compared.map((vehicle) => (
+                    <td key={vehicle.id} className="p-2">
+                      <CarPhoto src={vehiclePhotoSrc(vehicle)} alt={vehicle.nome} className="h-20 w-32" />
+                    </td>
+                  ))}
+                </tr>
                 {[
                   ["Preço", (car: Vehicle) => car.valor],
                   ["FIPE", (car: Vehicle) => car.precoFipe || "—"],
@@ -402,6 +421,35 @@ function EstoqueApp() {
               </tbody>
             </table>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(detail)} onOpenChange={(open) => !open && setDetail(null)}>
+        <DialogContent className="max-w-2xl">
+          {detail && (
+            <>
+              <DialogHeader>
+                <DialogTitle>{detail.nome}</DialogTitle>
+                <DialogDescription>
+                  {[detail.ano, detail.km, detail.localizacao].filter(Boolean).join(" · ") || "Detalhes do veículo"}
+                </DialogDescription>
+              </DialogHeader>
+              <CarPhoto src={vehiclePhotoSrc(detail)} alt={detail.nome} className="max-h-80 w-full" />
+              <div className="grid gap-1 text-sm">
+                <p className="text-lg font-semibold">{detail.valor}</p>
+                {detail.precoFipe && <p>FIPE {detail.precoFipe}</p>}
+                {detail.descricao && <p>{detail.descricao}</p>}
+              </div>
+              <Button
+                onClick={() => {
+                  setEditing(detail);
+                  setDetail(null);
+                }}
+              >
+                Editar
+              </Button>
+            </>
+          )}
         </DialogContent>
       </Dialog>
 

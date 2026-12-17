@@ -244,4 +244,56 @@ describe("api multi-loja", () => {
     expect(stillSaved.status).toBe(201);
     expect((await asJson(stillSaved)).emailSent).toBe(false);
   });
+
+  it("guarda a foto no banco da loja e não entrega para outra conta", async () => {
+    const app = createApp(testEnv());
+    const centro = await login(app, "demo@melhorcarro.local");
+    const norte = await login(app, "norte@melhorcarro.local");
+    const created = await asJson(
+      await app.request("/api/vehicles", {
+        method: "POST",
+        headers: { cookie: centro.cookie, "content-type": "application/json" },
+        body: JSON.stringify({
+          nome: "Carro com link",
+          valor: "R$ 40.000",
+          imagem: "https://upload.wikimedia.org/wikipedia/commons/thumb/2/2f/Fiat_Mobi_1.0_Like_2021.jpg/960px-Fiat_Mobi_1.0_Like_2021.jpg",
+        }),
+      }),
+    );
+    expect(created.imagem).toContain("https://upload.wikimedia.org/");
+    expect(created.temFoto).toBe(false);
+
+    const rejected = await app.request("/api/vehicles", {
+      method: "POST",
+      headers: { cookie: centro.cookie, "content-type": "application/json" },
+      body: JSON.stringify({ nome: "Link inválido", valor: "R$ 10.000", imagem: "javascript:alert(1)" }),
+    });
+    expect(rejected.status).toBe(400);
+
+    const png = Uint8Array.from(
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        "base64",
+      ),
+    );
+    const uploaded = await asJson(
+      await app.request(`/api/vehicles/${created.id}/foto`, {
+        method: "POST",
+        headers: { cookie: centro.cookie, "content-type": "image/png" },
+        body: png,
+      }),
+    );
+    expect(uploaded.temFoto).toBe(true);
+
+    const photo = await app.request(`/api/vehicles/${created.id}/foto`, {
+      headers: { cookie: centro.cookie },
+    });
+    expect(photo.status).toBe(200);
+    expect(photo.headers.get("content-type")).toBe("image/png");
+
+    const hidden = await app.request(`/api/vehicles/${created.id}/foto`, {
+      headers: { cookie: norte.cookie },
+    });
+    expect(hidden.status).toBe(404);
+  });
 });

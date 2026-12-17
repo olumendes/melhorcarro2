@@ -5,6 +5,8 @@ import type { Vehicle } from "@shared/types";
 import { RequireAccess } from "@/components/Guard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { CarPhoto } from "@/components/CarPhoto";
+import { vehiclePhotoSrc } from "@/lib/photo";
 
 export default function Ranking() {
   return (
@@ -111,6 +113,7 @@ function RankingBoard() {
               className="flex cursor-grab items-center gap-3 rounded-lg border bg-card p-3"
             >
               <span className="w-6 text-center font-semibold">{index + 1}</span>
+              <CarPhoto src={vehiclePhotoSrc(car)} alt={car.nome} className="h-14 w-20" />
               <div className="min-w-0 flex-1">
                 <p className="truncate font-medium">{car.nome}</p>
                 <p className="text-sm text-muted-foreground">{car.valor}</p>

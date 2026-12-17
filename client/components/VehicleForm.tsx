@@ -1,6 +1,8 @@
 import React from "react";
 import { toast } from "sonner";
-import { api, ApiError } from "@/lib/api";
+import { api, apiUrl } from "@/lib/api";
+import { compressPhoto, vehiclePhotoSrc } from "@/lib/photo";
+import { CarPhoto } from "@/components/CarPhoto";
 import { loadBrands, loadFamilies, loadVersions, loadYears } from "@/lib/fipe";
 import { FIPE_SOURCE, type FipeOption, type FipeYear } from "@shared/fipe";
 import type { Vehicle, VehicleInput } from "@shared/types";
@@ -75,6 +77,8 @@ export function VehicleForm({
   const [versoes, setVersoes] = React.useState<FipeOption[]>([]);
   const [anos, setAnos] = React.useState<FipeYear[]>([]);
   const [fipeIds, setFipeIds] = React.useState({ marca: "", familia: "", versao: "", ano: "" });
+  const [photoFile, setPhotoFile] = React.useState<File | null>(null);
+  const [localPreview, setLocalPreview] = React.useState("");
 
   function set<K extends keyof VehicleInput>(key: K, value: VehicleInput[K]) {
     setForm((current) => ({ ...current, [key]: value }));
@@ -148,13 +152,28 @@ export function VehicleForm({
     event.preventDefault();
     setPending(true);
     try {
-      const saved = await api<Vehicle>(vehicle ? `/api/vehicles/${vehicle.id}` : "/api/vehicles", {
+      if (form.imagem && !/^https?:\/\//i.test(String(form.imagem))) {
+        throw new Error("A URL da foto precisa começar com http:// ou https://.");
+      }
+      let saved = await api<Vehicle>(vehicle ? `/api/vehicles/${vehicle.id}` : "/api/vehicles", {
         method: vehicle ? "PATCH" : "POST",
         body: JSON.stringify(form),
       });
+      if (photoFile) {
+        const blob = await compressPhoto(photoFile);
+        const response = await fetch(apiUrl(`/api/vehicles/${saved.id}/foto`), {
+          method: "POST",
+          credentials: "include",
+          headers: { "content-type": blob.type || "image/jpeg" },
+          body: blob,
+        });
+        const payload = (await response.json().catch(() => ({}))) as Vehicle & { error?: string };
+        if (!response.ok) throw new Error(payload.error || "Não foi possível enviar a foto.");
+        saved = payload;
+      }
       onSaved(saved);
     } catch (error) {
-      toast.error(error instanceof ApiError ? error.message : "Não foi possível salvar.");
+      toast.error(error instanceof Error ? error.message : "Não foi possível salvar.");
     } finally {
       setPending(false);
     }
@@ -180,6 +199,55 @@ export function VehicleForm({
         <Text label="Situação" value={form.situacao || ""} onChange={(value) => set("situacao", value)} />
         <Text label="Preço FIPE" value={String(form.precoFipe || "")} onChange={(value) => set("precoFipe", value)} />
         <Text label="Código FIPE" value={form.codigoFipe || ""} onChange={(value) => set("codigoFipe", value)} />
+        <div className="grid gap-1.5 sm:col-span-2">
+          <Label htmlFor="photo-url">URL da foto</Label>
+          <Input
+            id="photo-url"
+            data-testid="photo-url"
+            value={String(form.imagem || "")}
+            placeholder="https://"
+            onChange={(event) => set("imagem", event.target.value)}
+          />
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <CarPhoto
+          src={localPreview || vehiclePhotoSrc({ id: vehicle?.id || "", imagem: String(form.imagem || ""), temFoto: Boolean(vehicle?.temFoto) && !localPreview })}
+          alt={form.nome || "Foto do veículo"}
+          className="h-24 w-36"
+        />
+        <div className="grid gap-2">
+          <Label htmlFor="photo-file">Enviar foto (JPG, PNG ou WebP, até 300 KB)</Label>
+          <input
+            id="photo-file"
+            data-testid="photo-file"
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            className="text-sm"
+            onChange={(event) => {
+              const file = event.target.files?.[0] || null;
+              setPhotoFile(file);
+              setLocalPreview((current) => {
+                if (current.startsWith("blob:")) URL.revokeObjectURL(current);
+                return file ? URL.createObjectURL(file) : "";
+              });
+            }}
+          />
+          {vehicle?.temFoto && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={async () => {
+                if (!vehicle) return;
+                const updated = await api<Vehicle>(`/api/vehicles/${vehicle.id}/foto`, { method: "DELETE" });
+                onSaved(updated);
+              }}
+            >
+              Remover foto enviada
+            </Button>
+          )}
+        </div>
       </div>
       <Text label="Descrição" value={form.descricao || ""} onChange={(value) => set("descricao", value)} />
       <Text label="Notas internas" value={form.notas || ""} onChange={(value) => set("notas", value)} />

@@ -94,6 +94,16 @@ CREATE TABLE IF NOT EXISTS fipe_cache (
   fetched_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS vehicle_photos (
+  vehicle_id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  content_type TEXT NOT NULL,
+  bytes BLOB NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_vehicle_photos_tenant ON vehicle_photos (tenant_id);
+
 CREATE TABLE IF NOT EXISTS subscription_events (
   id TEXT PRIMARY KEY,
   tenant_id TEXT,
